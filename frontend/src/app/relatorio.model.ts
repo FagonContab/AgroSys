@@ -13,3 +13,25 @@ export interface HistoricoPasto {
 
 export interface AquisicoesVendas { mes: string; aquisicoes: number; vendas: number; }
 export interface ControleAnimais { dataInicio:string; dataFim:string; saldoAnterior:number; linhas:{data:string;entradas:number;saidas:number;saldo:number;machos:Record<string,number>;femeas:Record<string,number>}[]; }
+
+export interface SaldoInscricao {
+  areaId: number | null;
+  inscricao: string;
+  areaNome: string;
+  saldo: number;
+}
+
+export interface ResumoMovimentacaoInscricao extends SaldoInscricao {
+  entradas: number;
+  saidas: number;
+}
+
+export interface MovimentacaoAnimaisLinha extends ResumoMovimentacaoInscricao {
+  data: string;
+}
+
+export interface MovimentacaoAnimais {
+  ano: number;
+  saldosIniciais: SaldoInscricao[];
+  linhas: MovimentacaoAnimaisLinha[];
+}

@@ -3,7 +3,7 @@ import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
 
 export interface Venda {
-  id:number; areaId:number; areaNome:string; inscricao:string; numeroNotaFiscal:string;
+  id:number; areaId:number; areaNome:string; inscricao:string; produtorNome:string; numeroNotaFiscal:string;
   compradorNome:string; compradorDocumento:string; compradorTelefone:string|null; compradorEndereco:string|null;
   dataEmissao:string; valorTotal:number|null; dataPrimeiroVencimento:string|null; quantidadeParcelas:number|null;
   contaBancariaId:number|null; contaNome:string|null; observacoes:string|null; status:'RASCUNHO'|'CONCLUIDA'; animais:{id:number;brinco:string}[];

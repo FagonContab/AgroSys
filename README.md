@@ -18,6 +18,12 @@ npm.cmd run dev
 
 Abra `http://localhost:4200`. A API fica em `http://localhost:3000/api`.
 
+## Banco compartilhado multi-cliente
+
+O cliente do sistema é representado por `produtores`. Usuários podem pertencer a um ou mais produtores por meio de `produtor_usuarios`; quando houver mais de um vínculo, o login solicita a seleção do cliente. Todas as entidades operacionais são isoladas pelo `produtor_id` armazenado na sessão.
+
+Para atualizar uma instalação anterior, faça backup e execute uma única vez `database/multi-tenant.sql`. A migração atribui os dados existentes ao primeiro produtor ativo cadastrado. Novas instalações devem aplicar `database/schema.sql` e, em seguida, `database/multi-tenant.sql` enquanto o schema-base não for consolidado.
+
 ## Implantação com Docker
 
 A publicação em produção utiliza containers separados para frontend e API e pode acessar um MySQL instalado diretamente na máquina hospedeira. Consulte [IMPLANTACAO_DOCKER.md](IMPLANTACAO_DOCKER.md).

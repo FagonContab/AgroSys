@@ -12,5 +12,5 @@ export class MoedaDirective implements ControlValueAccessor {
   @HostListener('focus') focar():void{this.elemento.value=this.valor===null?'':this.valor.toFixed(2).replace('.',',');}
   @HostListener('input',['$event.target.value']) digitar(texto:string):void{const limpo=texto.replace(/R\$|\s|\./g,'').replace(',','.').replace(/[^\d.-]/g,'');const numero=limpo===''?null:Number(limpo);this.valor=numero!==null&&Number.isFinite(numero)?numero:null;this.alterar(this.valor);}
   @HostListener('blur') sair():void{this.tocar();this.formatar();}
-  private formatar():void{this.elemento.value=this.valor===null?'':this.valor.toLocaleString('pt-BR',{style:'currency',currency:'BRL',minimumFractionDigits:2,maximumFractionDigits:2});}
+  private formatar():void{this.elemento.value=this.valor===null?'':this.valor.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});}
 }
