@@ -1,5 +1,6 @@
 export type Sexo = 'M' | 'F';
 export type StatusAnimal = 'ATIVO' | 'VENDIDO' | 'MORTO';
+export type OrigemAnimal = 'COMPRA' | 'NASCIMENTO' | 'DOACAO';
 
 export interface Animal {
   id?: number;
@@ -8,6 +9,7 @@ export interface Animal {
   especie: string;
   raca: string | null;
   sexo: Sexo;
+  origem: OrigemAnimal;
   dataNascimento: string | null;
   dataCompra?: string | null;
   valorCompra?: number | null;
@@ -28,3 +30,7 @@ export interface Animal {
   criadoEm?: string;
   atualizadoEm?: string;
 }
+
+export type EdicaoAnimalRelatorio = Partial<Pick<Animal, 'sexo' | 'dataNascimento' | 'peso'>> & {
+  localizacao?: { areaId: number; pastoId: number };
+};

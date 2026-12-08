@@ -1,0 +1,15 @@
+.weighing-filters {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.weighing-filters label,
+.weighing-filters input,
+.weighing-filters select {
+  min-width: 0;
+}
+
+@media (max-width: 750px) {
+  .weighing-filters {
+    grid-template-columns: 1fr;
+  }
+}

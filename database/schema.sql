@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS animais (
   especie VARCHAR(50) NOT NULL,
   raca VARCHAR(80) NULL,
   sexo ENUM('M', 'F') NOT NULL,
+  origem ENUM('COMPRA', 'NASCIMENTO', 'DOACAO') NOT NULL DEFAULT 'COMPRA',
   data_nascimento DATE NULL,
   data_compra DATE NULL,
   valor_compra DECIMAL(12, 2) NULL,

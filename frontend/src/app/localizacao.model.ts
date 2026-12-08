@@ -2,6 +2,10 @@ export interface Pasto {
   id: number;
   nome: string;
   capacidade: number | null;
+  linkGps?: string | null;
+  areaHa?: number | null;
+  observacoes?: string | null;
+  ativo?: boolean;
   totalAnimais: number;
   areaId?: number;
   areaNome?: string;

@@ -1,0 +1,49 @@
+<section class="calendar-card">
+  <header class="calendar-toolbar">
+    <div>
+      <span class="calendar-kicker">Calendário da agenda</span>
+      <h2>{{ tituloPeriodo }}</h2>
+    </div>
+    <div class="calendar-toolbar-actions">
+      <div class="view-switch" aria-label="Visualização do calendário">
+        <button type="button" [class.active]="visualizacao==='SEMANA'" (click)="selecionarVisualizacao('SEMANA')">Semana</button>
+        <button type="button" [class.active]="visualizacao==='MES'" (click)="selecionarVisualizacao('MES')">Mês</button>
+      </div>
+      <button class="calendar-button" type="button" (click)="fechar.emit()">☷ Lista</button>
+    </div>
+  </header>
+
+  <div class="period-navigation">
+    <button type="button" aria-label="Período anterior" (click)="navegar(-1)">‹</button>
+    <button class="today-button" type="button" (click)="irParaHoje()">Hoje</button>
+    <button type="button" aria-label="Próximo período" (click)="navegar(1)">›</button>
+    <button class="new-event-button" type="button" (click)="novo.emit('')">＋ Nova tarefa</button>
+  </div>
+
+  <div class="calendar-scroll">
+    <div class="weekdays">
+      @for(nome of nomesDias; track nome){<div>{{ nome }}</div>}
+    </div>
+    <div class="calendar-grid" [class.month-grid]="visualizacao==='MES'">
+      @for(dia of dias; track dia.chave){
+        <article class="calendar-day" [class.other-month]="dia.foraDoMes" [class.today]="dia.hoje">
+          <button class="day-number" type="button" (click)="criarNoDia(dia)" [attr.aria-label]="'Criar tarefa no dia '+dia.numero">{{ dia.numero }}</button>
+          <div class="day-events">
+            @for(evento of dia.eventos; track evento.id){
+              <div class="calendar-event" [class.completed]="evento.status==='CONCLUIDO'" [class.high]="evento.prioridade==='ALTA'" [class.low]="evento.prioridade==='BAIXA'">
+                <button class="event-main" type="button" (click)="editar.emit(evento)" [title]="evento.descricao||evento.titulo">
+                  <strong>{{ horario(evento) }}</strong><span>{{ evento.titulo }}</span>
+                </button>
+                <div class="event-actions">
+                  <button type="button" (click)="alterarStatus.emit(evento)" [title]="evento.status==='PENDENTE'?'Concluir':'Reabrir'">{{evento.status==='PENDENTE'?'✓':'↶'}}</button>
+                  <button type="button" class="delete-event" (click)="excluir.emit(evento)" title="Excluir">×</button>
+                </div>
+              </div>
+            }
+          </div>
+          <button class="add-on-day" type="button" (click)="criarNoDia(dia)">＋ adicionar</button>
+        </article>
+      }
+    </div>
+  </div>
+</section>
