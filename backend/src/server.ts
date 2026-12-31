@@ -9,7 +9,7 @@ import { ZodError } from 'zod';
 import { animalSchema, edicaoAnimalRelatorioSchema, loteAnimalSchema, loteAnimalEdicaoSchema, transferenciaAnimaisSchema, AnimalInput } from './animal.schema.js';
 import { areaSchema, pastoSchema } from './localizacao.schema.js';
 import { pool } from './database.js';
-import { consultarMovimentacaoAnimais } from './movimentacao-animais.js';
+import { consultarControleAnimais, consultarMovimentacaoAnimais } from './movimentacao-animais.js';
 
 const app = express();
 app.use(cors({ origin: process.env.FRONTEND_URL ?? 'http://localhost:4200',credentials:true }));
@@ -206,6 +206,49 @@ app.get('/api/animais', async (req, res, next) => {
   } catch (erro) { next(erro); }
 });
 
+app.get('/api/animais/entradas', async (req, res, next) => {
+  try {
+    const notaFiscal = String(req.query.notaFiscal ?? '').trim();
+    const inicio = String(req.query.inicio ?? '').trim() || null;
+    const fim = String(req.query.fim ?? '').trim() || null;
+    const dataValida = (data: string) => /^\d{4}-\d{2}-\d{2}$/.test(data) &&
+      Number.isFinite(Date.parse(data)) && new Date(data).toISOString().slice(0, 10) === data;
+    if ((inicio && !dataValida(inicio)) || (fim && !dataValida(fim)) || (inicio && fim && inicio > fim)) {
+      return res.status(400).json({ mensagem: 'Informe um período de aquisição válido.' });
+    }
+
+    const [notas] = await pool.execute<RowDataPacket[]>(`
+      WITH entradas AS (
+        SELECT a.id, a.brinco, a.data_compra, a.valor_compra, ar.inscricao,
+          TRIM(a.numero_nota_fiscal) AS nota,
+          NULLIF(TRIM(a.fornecedor), '') AS fornecedor,
+          CASE WHEN NULLIF(TRIM(a.fornecedor), '') IS NULL OR a.data_compra IS NULL
+            THEN IF(aq.id IS NULL, CONCAT('animal-', a.id), CONCAT('aquisicao-', aq.id))
+          END AS referencia
+        FROM animais a
+        LEFT JOIN aquisicoes_animais aq ON aq.id = a.aquisicao_id AND aq.produtor_id = a.produtor_id
+        LEFT JOIN areas ar ON ar.id = COALESCE(aq.area_id, a.area_id) AND ar.produtor_id = a.produtor_id
+        WHERE a.produtor_id = ? AND a.origem = 'COMPRA' AND TRIM(a.numero_nota_fiscal) <> ''
+          AND (? IS NULL OR a.data_compra >= ?) AND (? IS NULL OR a.data_compra <= ?)
+          AND LOCATE(?, TRIM(a.numero_nota_fiscal)) > 0
+      )
+      SELECT MIN(id) AS id, DATE_FORMAT(data_compra, '%Y-%m-%d') AS dataCompra,
+        nota AS numeroNotaFiscal, fornecedor, GROUP_CONCAT(DISTINCT inscricao ORDER BY inscricao SEPARATOR ', ') AS inscricoes,
+        COUNT(*) AS quantidade, MIN(brinco) AS brinco,
+        CASE WHEN COUNT(valor_compra) = COUNT(*) THEN SUM(valor_compra) END AS valorRegistrado
+      FROM entradas
+      GROUP BY data_compra, nota, fornecedor, referencia
+      ORDER BY data_compra DESC, id DESC`,
+    [produtorDaSessao(res), inicio, inicio, fim, fim, notaFiscal]);
+
+    res.json(notas.map(nota => ({
+      ...nota,
+      quantidade: Number(nota.quantidade),
+      valorRegistrado: nota.valorRegistrado === null ? null : Number(nota.valorRegistrado)
+    })));
+  } catch (erro) { next(erro); }
+});
+
 app.get('/api/animais/:id', async (req, res, next) => {
   try {
     const [linhas] = await pool.query<RowDataPacket[]>(
@@ -226,6 +269,28 @@ const valores = (animal: AnimalInput, brinco=animal.brinco) => [
 const avancarLetraBrinco=(brinco:string)=>{const correspondencia=brinco.match(/^(.*?)([A-Z])$/i);if(!correspondencia)return`${brinco}A`;const codigo=correspondencia[2].toUpperCase().charCodeAt(0);return codigo<90?`${correspondencia[1]}${String.fromCharCode(codigo+1)}`:`${brinco}A`;};
 const obterBrincoDisponivel=async(conexao:PoolConnection,brincoOriginal:string,produtorId:number)=>{let brinco=brincoOriginal;for(let tentativa=0;tentativa<100;tentativa++){const[existentes]=await conexao.query<RowDataPacket[]>('SELECT id FROM animais WHERE brinco=? AND produtor_id=? LIMIT 1',[brinco,produtorId]);if(!existentes.length)return brinco;brinco=avancarLetraBrinco(brinco);}throw new Error('BRINCO_SEM_VARIACAO');};
 
+async function criarAquisicao(
+  conexao: PoolConnection, produtorId: number,
+  compra: Pick<AnimalInput, 'areaId' | 'dataCompra' | 'numeroNotaFiscal' | 'fornecedor'>,
+  referencia: string, quantidade: number
+): Promise<number> {
+  const [resultado] = await conexao.execute<ResultSetHeader>(`INSERT INTO aquisicoes_animais
+    (produtor_id, area_id, data_compra, numero_nota_fiscal, fornecedor, referencia, quantidade)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [produtorId, compra.areaId, compra.dataCompra, compra.numeroNotaFiscal ?? null, compra.fornecedor ?? null, referencia, quantidade]);
+  return resultado.insertId;
+}
+
+async function atualizarAquisicaoCompleta(
+  conexao: PoolConnection, produtorId: number, aquisicaoId: number,
+  compra: Pick<AnimalInput, 'dataCompra' | 'numeroNotaFiscal' | 'fornecedor'>,
+  referencia: string, quantidade: number
+) {
+  await conexao.execute(`UPDATE aquisicoes_animais SET data_compra=?, numero_nota_fiscal=?, fornecedor=?, referencia=?
+    WHERE id=? AND produtor_id=? AND quantidade=?`,
+    [compra.dataCompra, compra.numeroNotaFiscal ?? null, compra.fornecedor ?? null, referencia, aquisicaoId, produtorId, quantidade]);
+}
+
 app.post('/api/animais', async (req, res, next) => {
   try {
     const animal = animalSchema.parse(req.body);
@@ -243,9 +308,10 @@ app.post('/api/animais', async (req, res, next) => {
       const[vinculos]=await conexao.query<RowDataPacket[]>('SELECT 1 FROM areas_pastos ap JOIN areas ar ON ar.id=ap.area_id JOIN pastos p ON p.id=ap.pasto_id WHERE ap.area_id=? AND ap.pasto_id=? AND ar.produtor_id=? AND p.produtor_id=? AND p.ativo=TRUE',[animal.areaId,animal.pastoId,produtorId,produtorId]);
       if(!vinculos.length)throw new Error('PASTO_DESTINO_INEXISTENTE');
       brinco=await obterBrincoDisponivel(conexao,animal.brinco,produtorId);
+      const aquisicaoId = animal.origem === 'COMPRA' ? await criarAquisicao(conexao, produtorId, animal, brinco, 1) : null;
       [resultado] = await conexao.execute<ResultSetHeader>(`INSERT INTO animais
-        (produtor_id,brinco, nome, especie, raca, sexo, origem, data_nascimento, data_compra, valor_compra, fornecedor, numero_nota_fiscal, peso, status, pasto_id, area_id, observacoes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [produtorId,...valores(animal,brinco)]);
+        (produtor_id,brinco, nome, especie, raca, sexo, origem, data_nascimento, data_compra, valor_compra, fornecedor, numero_nota_fiscal, peso, status, pasto_id, area_id, observacoes,aquisicao_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [produtorId,...valores(animal,brinco),aquisicaoId]);
       if (animal.pastoId) await conexao.execute(`INSERT INTO historico_pastos
         (animal_id, pasto_destino_id, area_destino_id, observacao) VALUES (?, ?, ?, 'Entrada inicial no pasto')`, [resultado.insertId, animal.pastoId, animal.areaId]);
       if(animal.origem==='COMPRA')await conexao.execute(`INSERT INTO lancamentos_financeiros
@@ -299,6 +365,8 @@ app.post('/api/animais/lote', async (req, res, next) => {
         );
         if (existentes.length) throw new Error('NOTA_FISCAL_DUPLICADA');
       }
+      const quantidadeAquisicao = lotes.reduce((total, lote) => total + lote.quantidade, 0);
+      let aquisicaoId: number | null = null;
       for (const lote of lotes) {
         prefixoBrinco = lote.prefixoBrinco;
         await validarReferencias(conexao,produtorId,lote.contaPagamentoId??lote.contaBancariaId,lote.areaId,lote.pastoId);
@@ -314,16 +382,17 @@ app.post('/api/animais/lote', async (req, res, next) => {
         const largura = Math.max(3, String(lote.numeroInicial + lote.quantidade - 1).length);
         const valorCompraUnitario = lote.valorCompra ? Number((lote.valorCompra / lote.quantidade).toFixed(2)) : null;
         for(let tentativa=0;tentativa<100;tentativa++){const[existentes]=await conexao.query<RowDataPacket[]>('SELECT id FROM animais WHERE produtor_id=? AND brinco LIKE ? LIMIT 1',[produtorId,`${prefixoBrinco}-%`]);if(!existentes.length)break;prefixoBrinco=avancarLetraBrinco(prefixoBrinco);}
+        aquisicaoId ??= await criarAquisicao(conexao, produtorId, nota, prefixoBrinco, quantidadeAquisicao);
         for (let indice = 0; indice < lote.quantidade; indice++) {
           const numero = String(lote.numeroInicial + indice).padStart(largura, '0');
           const brinco = await obterBrincoDisponivel(conexao,`${prefixoBrinco}-${numero}`,produtorId);
           const [resultado] = await conexao.execute<ResultSetHeader>(
             `INSERT INTO animais (produtor_id,brinco, nome, especie, raca, sexo, data_nascimento, data_compra,
-              valor_compra, fornecedor, numero_nota_fiscal, peso, status, pasto_id, area_id, observacoes)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              valor_compra, fornecedor, numero_nota_fiscal, peso, status, pasto_id, area_id, observacoes, aquisicao_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [produtorId,brinco, lote.nome, lote.especie, lote.raca, lote.sexo, lote.dataNascimento, lote.dataCompra,
               valorCompraUnitario, lote.fornecedor, lote.numeroNotaFiscal, lote.pesoMedio,
-              lote.status, lote.pastoId ?? null, lote.areaId, lote.observacoes]
+              lote.status, lote.pastoId ?? null, lote.areaId, lote.observacoes, aquisicaoId]
           );
           ids.push(resultado.insertId);
           if (lote.pastoId) await conexao.execute(
@@ -367,7 +436,7 @@ app.put('/api/animais/lote', async (req, res, next) => {
       await validarReferencias(conexao, produtorId, lote.contaPagamentoId ?? lote.contaBancariaId, lote.areaId, lote.pastoId);
       const marcadores = lote.animalIds.map(() => '?').join(',');
       const [animais] = await conexao.query<RowDataPacket[]>(
-        `SELECT id, brinco, pasto_id AS pastoId, area_id AS areaId, status FROM animais
+        `SELECT id, brinco, pasto_id AS pastoId, area_id AS areaId, status, aquisicao_id AS aquisicaoId FROM animais
          WHERE produtor_id=? AND id IN (${marcadores}) FOR UPDATE`, [produtorId, ...lote.animalIds]);
       if (animais.length !== lote.animalIds.length) throw new Error('LOTE_INCOMPLETO');
       const [vinculos] = await conexao.query<RowDataPacket[]>(
@@ -377,14 +446,23 @@ app.put('/api/animais/lote', async (req, res, next) => {
       const largura = Math.max(3, String(lote.numeroInicial + lote.quantidade - 1).length);
       const valorCompraUnitario = lote.valorCompra ? Number((lote.valorCompra / lote.quantidade).toFixed(2)) : null;
       const ordenados = [...animais].sort((a, b) => String(a.brinco).localeCompare(String(b.brinco), undefined, { numeric: true }));
+      const primeiraAquisicao = ordenados[0]?.aquisicaoId ?? null;
+      let novaAquisicao: number | null = null;
+      if (ordenados.every(animal => animal.aquisicaoId === primeiraAquisicao)) {
+        if (primeiraAquisicao !== null) {
+          await atualizarAquisicaoCompleta(conexao, produtorId, primeiraAquisicao, lote, lote.prefixoBrinco, ordenados.length);
+        } else if (lote.dataCompra) {
+          novaAquisicao = await criarAquisicao(conexao, produtorId, lote, lote.prefixoBrinco, ordenados.length);
+        }
+      }
       for (let indice = 0; indice < ordenados.length; indice++) {
         const atual = ordenados[indice];
         const brinco = `${lote.prefixoBrinco}-${String(lote.numeroInicial + indice).padStart(largura, '0')}`;
         const [duplicados] = await conexao.query<RowDataPacket[]>('SELECT id FROM animais WHERE produtor_id=? AND brinco=? AND id<>? LIMIT 1', [produtorId, brinco, atual.id]);
         if (duplicados.length) throw new Error('BRINCO_DUPLICADO');
         await conexao.execute(
-          `UPDATE animais SET brinco=?,nome=?,especie=?,raca=?,sexo=?,data_nascimento=?,data_compra=?,valor_compra=?,fornecedor=?,numero_nota_fiscal=?,peso=?,status=?,pasto_id=?,area_id=?,observacoes=? WHERE id=? AND produtor_id=?`,
-          [brinco,lote.nome,lote.especie,lote.raca,lote.sexo,lote.dataNascimento,lote.dataCompra,valorCompraUnitario,lote.fornecedor,lote.numeroNotaFiscal,lote.pesoMedio,lote.status,lote.pastoId,lote.areaId,lote.observacoes,atual.id,produtorId]);
+          `UPDATE animais SET brinco=?,nome=?,especie=?,raca=?,sexo=?,data_nascimento=?,data_compra=?,valor_compra=?,fornecedor=?,numero_nota_fiscal=?,peso=?,status=?,pasto_id=?,area_id=?,observacoes=?,aquisicao_id=? WHERE id=? AND produtor_id=?`,
+          [brinco,lote.nome,lote.especie,lote.raca,lote.sexo,lote.dataNascimento,lote.dataCompra,valorCompraUnitario,lote.fornecedor,lote.numeroNotaFiscal,lote.pesoMedio,lote.status,lote.pastoId,lote.areaId,lote.observacoes,novaAquisicao ?? atual.aquisicaoId,atual.id,produtorId]);
         if (Number(atual.pastoId) !== lote.pastoId || Number(atual.areaId) !== lote.areaId) await conexao.execute(
           `INSERT INTO historico_pastos (animal_id,pasto_origem_id,area_origem_id,pasto_destino_id,area_destino_id,observacao) VALUES (?,?,?,?,?,'Alteração do lote')`,
           [atual.id, atual.pastoId, atual.areaId, lote.pastoId, lote.areaId]);
@@ -493,11 +571,20 @@ app.put('/api/animais/:id', async (req, res, next) => {
       await validarReferencias(conexao,produtorId,animal.contaBancariaId,animal.areaId,animal.pastoId);
       const[vinculos]=await conexao.query<RowDataPacket[]>('SELECT 1 FROM areas_pastos ap JOIN areas ar ON ar.id=ap.area_id JOIN pastos p ON p.id=ap.pasto_id WHERE ap.area_id=? AND ap.pasto_id=? AND ar.produtor_id=? AND p.produtor_id=?',[animal.areaId,animal.pastoId,produtorId,produtorId]);
       if(!vinculos.length)throw new Error('PASTO_DESTINO_INEXISTENTE');
-      const [atual] = await conexao.query<RowDataPacket[]>(`SELECT a.pasto_id, a.area_id, a.status
+      const [atual] = await conexao.query<RowDataPacket[]>(`SELECT a.pasto_id, a.area_id, a.status, a.aquisicao_id AS aquisicaoId
         FROM animais a WHERE a.id = ? AND a.produtor_id=? FOR UPDATE`, [req.params.id,produtorId]);
+      let aquisicaoId: number | null = null;
+      if (atual[0] && animal.origem === 'COMPRA') {
+        aquisicaoId = atual[0].aquisicaoId;
+        if (aquisicaoId !== null) {
+          await atualizarAquisicaoCompleta(conexao, produtorId, aquisicaoId, animal, animal.brinco, 1);
+        } else if (animal.dataCompra) {
+          aquisicaoId = await criarAquisicao(conexao, produtorId, animal, animal.brinco, 1);
+        }
+      }
       [resultado] = await conexao.execute<ResultSetHeader>(`UPDATE animais SET brinco = ?, nome = ?, especie = ?, raca = ?, sexo = ?, origem = ?,
         data_nascimento = ?, data_compra = ?, valor_compra = ?, fornecedor = ?, numero_nota_fiscal = ?,
-        peso = ?, status = ?, pasto_id = ?, area_id = ?, observacoes = ? WHERE id = ? AND produtor_id=?`, [...valores(animal), req.params.id,produtorId]);
+        peso = ?, status = ?, pasto_id = ?, area_id = ?, observacoes = ?, aquisicao_id = ? WHERE id = ? AND produtor_id=?`, [...valores(animal), aquisicaoId, req.params.id,produtorId]);
       const origem = atual[0]?.pasto_id ?? null;
       const destino = animal.pastoId ?? null;
       if (resultado.affectedRows && (origem !== destino || atual[0]?.area_id !== animal.areaId)) await conexao.execute(`INSERT INTO historico_pastos
@@ -714,29 +801,7 @@ app.get('/api/relatorios/controle-animais', async (req, res, next) => {
     const dataInicio=String(req.query.dataInicio??''),dataFim=String(req.query.dataFim??'');
     const dataValida=/^\d{4}-\d{2}-\d{2}$/;
     if(!dataValida.test(dataInicio)||!dataValida.test(dataFim)||dataInicio>dataFim)return res.status(400).json({mensagem:'Informe um período válido'});
-    const [saldoLinhas]=await pool.query<RowDataPacket[]>(`SELECT
-      (SELECT COUNT(*) FROM animais a WHERE a.produtor_id=? AND COALESCE(a.data_compra,DATE(a.criado_em))<?) -
-      (SELECT COUNT(*) FROM venda_animais va JOIN vendas v ON v.id=va.venda_id WHERE v.produtor_id=? AND v.data_emissao<?) AS saldoAnterior`,[produtorDaSessao(res),dataInicio,produtorDaSessao(res),dataInicio]);
-    const [movimentos]=await pool.query<RowDataPacket[]>(`SELECT data,SUM(entradas) AS entradas,SUM(saidas) AS saidas FROM (
-      SELECT COALESCE(a.data_compra,DATE(a.criado_em)) AS data,COUNT(*) AS entradas,0 AS saidas FROM animais a
-      WHERE a.produtor_id=? AND COALESCE(a.data_compra,DATE(a.criado_em)) BETWEEN ? AND ? GROUP BY data
-      UNION ALL
-      SELECT v.data_emissao AS data,0 AS entradas,COUNT(*) AS saidas FROM venda_animais va JOIN vendas v ON v.id=va.venda_id
-      WHERE v.produtor_id=? AND v.data_emissao BETWEEN ? AND ? GROUP BY data
-    ) m GROUP BY data ORDER BY data`,[produtorDaSessao(res),dataInicio,dataFim,produtorDaSessao(res),dataInicio,dataFim]);
-    const detalhes=await Promise.all(movimentos.map(async movimento=>{const data=String(movimento.data);const[faixas]=await pool.query<RowDataPacket[]>(`SELECT a.sexo,CASE
-      WHEN a.data_nascimento IS NULL THEN 'Idade não informada'
-      WHEN TIMESTAMPDIFF(MONTH,a.data_nascimento,?)<=12 THEN '0 a 12 meses'
-      WHEN TIMESTAMPDIFF(MONTH,a.data_nascimento,?)<=24 THEN '13 a 24 meses'
-      WHEN TIMESTAMPDIFF(MONTH,a.data_nascimento,?)<=36 THEN '25 a 36 meses'
-      WHEN TIMESTAMPDIFF(MONTH,a.data_nascimento,?)<=48 THEN '37 a 48 meses'
-      ELSE 'Acima de 48 meses' END AS faixa,COUNT(*) AS total
-      FROM animais a LEFT JOIN venda_animais va ON va.animal_id=a.id LEFT JOIN vendas v ON v.id=va.venda_id
-      WHERE a.produtor_id=? AND COALESCE(a.data_compra,DATE(a.criado_em))<=? AND (v.id IS NULL OR v.data_emissao>?) GROUP BY a.sexo,faixa`,[data,data,data,data,produtorDaSessao(res),data,data]);
-      const machos:Record<string,number>={},femeas:Record<string,number>={};for(const faixa of faixas)(faixa.sexo==='M'?machos:femeas)[String(faixa.faixa)]=Number(faixa.total);return{machos,femeas};}));
-    let saldo=Number(saldoLinhas[0]?.saldoAnterior??0);
-    const linhas=movimentos.map((movimento,indice)=>{const entradas=Number(movimento.entradas),saidas=Number(movimento.saidas);saldo+=entradas-saidas;return{data:String(movimento.data),entradas,saidas,saldo,...detalhes[indice]};});
-    res.json({dataInicio,dataFim,saldoAnterior:Number(saldoLinhas[0]?.saldoAnterior??0),linhas});
+    res.json(await consultarControleAnimais(produtorDaSessao(res), dataInicio, dataFim));
   } catch(erro){next(erro);}
 });
 
@@ -763,8 +828,8 @@ const dataMesSeguinte = (data: string, meses: number) => {
   return `${destino.getFullYear()}-${String(destino.getMonth() + 1).padStart(2, '0')}-${String(destino.getDate()).padStart(2, '0')}`;
 };
 
-async function obterDataTrava(produtorId:number){const[linhas]=await pool.query<RowDataPacket[]>(`SELECT DATE_FORMAT(data_trava,'%Y-%m-%d') AS dataTrava FROM travas_financeiras WHERE produtor_id=?`,[produtorId]);return linhas[0]?.dataTrava?String(linhas[0].dataTrava):null;}
-async function validarDataTrava(produtorId:number,data:string|null|undefined){const trava=await obterDataTrava(produtorId);if(trava&&data&&data<=trava)throw new Error(`PERIODO_TRAVADO:${trava}`);}
+async function obterDataTrava(produtorId:number,banco:PoolConnection | typeof pool=pool){const[linhas]=await banco.query<RowDataPacket[]>(`SELECT DATE_FORMAT(data_trava,'%Y-%m-%d') AS dataTrava FROM travas_financeiras WHERE produtor_id=?`,[produtorId]);return linhas[0]?.dataTrava?String(linhas[0].dataTrava):null;}
+async function validarDataTrava(produtorId:number,data:string|null|undefined,banco:PoolConnection | typeof pool=pool){const trava=await obterDataTrava(produtorId,banco);if(trava&&data&&data<=trava)throw new Error(`PERIODO_TRAVADO:${trava}`);}
 
 app.get('/api/financeiro/trava',async(_req,res,next)=>{try{res.json({dataTrava:await obterDataTrava(Number(res.locals.sessao.produtorId))});}catch(erro){next(erro);}});
 app.put('/api/financeiro/trava',async(req,res,next)=>{try{const dataTrava=String(req.body.dataTrava??''),s=res.locals.sessao;if(s.perfil!=='ADMIN')return res.status(403).json({mensagem:'Somente o administrador pode definir a trava financeira'});if(!/^\d{4}-\d{2}-\d{2}$/.test(dataTrava))return res.status(400).json({mensagem:'Informe uma data válida para a trava'});await pool.execute(`INSERT INTO travas_financeiras(produtor_id,data_trava,usuario_id) VALUES(?,?,?) ON DUPLICATE KEY UPDATE data_trava=VALUES(data_trava),usuario_id=VALUES(usuario_id)`,[s.produtorId,dataTrava,s.usuarioId]);res.json({dataTrava});}catch(erro){next(erro);}});
@@ -833,14 +898,42 @@ async function salvarVenda(body: Record<string, unknown>, vendaId?: number, conc
     if(animais.length!==venda.animalIds.length||animais.some(a=>Number(a.areaId)!==venda.areaId||(a.status!=='ATIVO'&&(!vendaId||a.status!=='VENDIDO')))) throw new Error('VENDA_ANIMAIS_INVALIDOS');
     let id=vendaId;
     if(id){
-      const [existentes]=await conexao.query<RowDataPacket[]>('SELECT va.animal_id AS id FROM venda_animais va JOIN vendas v ON v.id=va.venda_id WHERE va.venda_id=? AND v.produtor_id=?',[id,produtorId]);
+      const [existentes] = await conexao.query<RowDataPacket[]>(`
+        SELECT va.animal_id AS id, v.status, v.area_id AS areaId, v.numero_nota_fiscal AS numeroNotaFiscal,
+          v.data_emissao AS dataEmissao, v.valor_total AS valorTotal, v.data_primeiro_vencimento AS dataPrimeiroVencimento,
+          v.quantidade_parcelas AS quantidadeParcelas, v.conta_bancaria_id AS contaBancariaId
+        FROM venda_animais va JOIN vendas v ON v.id=va.venda_id
+        WHERE va.venda_id=? AND v.produtor_id=? FOR UPDATE`, [id, produtorId]);
       if(!existentes.length)throw new Error('VENDA_ANIMAIS_INVALIDOS');
       const permitidos=new Set(existentes.map(a=>Number(a.id)));
       permitidos.forEach(animalId=>animaisOriginais.add(animalId));
       if(animais.some(a=>a.status==='VENDIDO'&&!permitidos.has(Number(a.id)))) throw new Error('VENDA_ANIMAIS_INVALIDOS');
+      const original = existentes[0];
+      const mesmaVenda = concluir && original.status === 'CONCLUIDA' &&
+        Number(original.areaId) === venda.areaId && original.numeroNotaFiscal === venda.numeroNotaFiscal &&
+        original.dataEmissao === venda.dataEmissao && Number(original.valorTotal) === venda.valorTotal &&
+        (original.dataPrimeiroVencimento ?? original.dataEmissao) === venda.dataPrimeiroVencimento &&
+        Number(original.quantidadeParcelas ?? 1) === venda.quantidadeParcelas &&
+        (original.contaBancariaId === null ? null : Number(original.contaBancariaId)) === venda.contaBancariaId &&
+        permitidos.size === venda.animalIds.length && venda.animalIds.every(animalId => permitidos.has(animalId));
+      if (mesmaVenda) {
+        // Corrigir o comprador sem recriar parcelas, baixas ou vínculos dos animais.
+        await conexao.execute(`UPDATE vendas SET comprador_nome=?, comprador_documento=?, comprador_telefone=?,
+          comprador_endereco=?, observacoes=? WHERE id=? AND produtor_id=?`,
+          [venda.compradorNome, venda.compradorDocumento, venda.compradorTelefone, venda.compradorEndereco,
+            venda.observacoes, id, produtorId]);
+        await conexao.execute(`UPDATE lancamentos_financeiros SET fornecedor_cliente=?
+          WHERE venda_id=? AND produtor_id=? AND tipo='ENTRADA'`, [venda.compradorNome, id, produtorId]);
+        await conexao.commit();
+        return id;
+      }
       const [recebidos]=await conexao.query<RowDataPacket[]>('SELECT id FROM lancamentos_financeiros WHERE venda_id=? AND data_efetivacao IS NOT NULL LIMIT 1',[id]);
       if(recebidos.length) throw new Error('VENDA_JA_RECEBIDA');
       await conexao.execute(`UPDATE vendas SET area_id=?,numero_nota_fiscal=?,comprador_nome=?,comprador_documento=?,comprador_telefone=?,comprador_endereco=?,data_emissao=?,valor_total=?,data_primeiro_vencimento=?,quantidade_parcelas=?,conta_bancaria_id=?,observacoes=?,status=? WHERE id=? AND produtor_id=?`,[venda.areaId,venda.numeroNotaFiscal,venda.compradorNome,venda.compradorDocumento,venda.compradorTelefone,venda.compradorEndereco,venda.dataEmissao,venda.valorTotal,venda.dataPrimeiroVencimento,venda.quantidadeParcelas,venda.contaBancariaId,venda.observacoes,concluir?'CONCLUIDA':'RASCUNHO',id,produtorId]);
+      await conexao.execute(`INSERT INTO historico_status (animal_id, status_origem, status_destino)
+        SELECT a.id, a.status, 'ATIVO' FROM animais a JOIN venda_animais va ON va.animal_id=a.id
+        WHERE va.venda_id=? AND a.produtor_id=? AND a.id NOT IN (${marcadores}) AND a.status <> 'ATIVO'`,
+        [id, produtorId, ...venda.animalIds]);
       await conexao.execute(`UPDATE animais a JOIN venda_animais va ON va.animal_id=a.id SET a.status='ATIVO' WHERE va.venda_id=?`,[id]);
       await conexao.execute('DELETE FROM venda_animais WHERE venda_id=?',[id]);
       await conexao.execute('DELETE FROM lancamentos_financeiros WHERE venda_id=?',[id]);
@@ -990,18 +1083,121 @@ app.put('/api/financeiro/fornecedores-clientes/:id',async(req,res,next)=>{try{
   const conexao=await pool.getConnection();try{await conexao.beginTransaction();const[atuais]=await conexao.query<RowDataPacket[]>('SELECT nome FROM fornecedores_clientes WHERE id=? AND produtor_id=? FOR UPDATE',[id,produtorId]);if(!atuais.length){await conexao.rollback();return res.status(404).json({mensagem:'Fornecedor/cliente não encontrado'});}await conexao.execute('UPDATE fornecedores_clientes SET nome=?,documento=?,telefone=?,endereco=?,cliente=?,fornecedor=?,ativo=? WHERE id=?',[nome,documento,telefone,endereco,cliente,fornecedor,ativo,id]);await conexao.execute('UPDATE lancamentos_financeiros SET fornecedor_cliente=? WHERE fornecedor_cliente_id=? AND produtor_id=?',[nome,id,produtorId]);await conexao.commit();res.json({id,nome,documento,telefone,endereco,cliente,fornecedor,ativo});}catch(erro){await conexao.rollback();throw erro;}finally{conexao.release();}
 }catch(erro){next(erro);}});
 
-app.get('/api/financeiro/lancamentos', async (_req, res, next) => {
+app.get('/api/financeiro/lancamentos', async (req, res, next) => {
   try {
+    const filtroVenda = req.query.vendaId;
+    const params = [produtorDaSessao(res)];
+    if (filtroVenda !== undefined) {
+      const vendaId = Number(filtroVenda);
+      if (typeof filtroVenda !== 'string' || !/^\d+$/.test(filtroVenda) || !Number.isSafeInteger(vendaId) || vendaId <= 0) {
+        return res.status(400).json({ mensagem: 'Informe uma venda válida.' });
+      }
+      params.push(vendaId, vendaId);
+    }
     const [linhas] = await pool.query<RowDataPacket[]>(`SELECT l.id,l.conta_bancaria_id AS contaBancariaId,l.animal_id AS animalId,l.area_id AS areaId,l.pasto_id AS pastoId,l.tipo,l.categoria,l.subcategoria,l.descricao,CAST(l.valor AS DOUBLE) AS valor,
       DATE_FORMAT(l.data_lancamento,'%Y-%m-%d') AS dataLancamento,
       DATE_FORMAT(l.data_vencimento,'%Y-%m-%d') AS dataVencimento,
       DATE_FORMAT(l.data_efetivacao,'%Y-%m-%d') AS dataEfetivacao,
       l.fornecedor_cliente_id AS fornecedorClienteId,COALESCE(fc.nome,l.fornecedor_cliente,l.descricao) AS fornecedorCliente,c.nome AS contaNome,a.brinco,
-      ar.nome AS areaNome,p.nome AS pastoNome
+      ar.nome AS areaNome,p.nome AS pastoNome,
+      CASE WHEN v.id IS NOT NULL THEN 'VENDA' WHEN aq.id IS NOT NULL THEN 'COMPRA' END AS tipoVinculoGado,
+      COALESCE(v.id, aq.id) AS vinculoGadoId,
+      CASE WHEN v.id IS NOT NULL THEN CONCAT_WS(' · ', CONCAT('NF ', v.numero_nota_fiscal), v.comprador_nome)
+           WHEN aq.id IS NOT NULL THEN CONCAT_WS(' · ', COALESCE(CONCAT('NF ', NULLIF(aq.numero_nota_fiscal, '')), aq.referencia), aq.fornecedor)
+      END AS descricaoVinculoGado
       FROM lancamentos_financeiros l LEFT JOIN contas_bancarias c ON c.id=l.conta_bancaria_id
       LEFT JOIN fornecedores_clientes fc ON fc.id=l.fornecedor_cliente_id LEFT JOIN animais a ON a.id=l.animal_id LEFT JOIN areas ar ON ar.id=l.area_id
-      LEFT JOIN pastos p ON p.id=l.pasto_id WHERE l.produtor_id=? ORDER BY l.data_vencimento ASC,l.id ASC`,[produtorDaSessao(res)]);
+      LEFT JOIN vendas v ON v.id=l.despesa_venda_id AND v.produtor_id=l.produtor_id
+      LEFT JOIN aquisicoes_animais aq ON aq.id=l.despesa_aquisicao_id AND aq.produtor_id=l.produtor_id
+      LEFT JOIN pastos p ON p.id=l.pasto_id WHERE l.produtor_id=?
+      ${filtroVenda === undefined ? '' : 'AND (l.venda_id=? OR l.despesa_venda_id=?)'}
+      ORDER BY l.data_vencimento ASC,l.id ASC`, params);
     res.json(linhas);
+  } catch (erro) { next(erro); }
+});
+
+async function buscarDespesaGado(banco: PoolConnection | typeof pool, id: string, produtorId: number, bloquear = false) {
+  if (!/^\d+$/.test(id)) return undefined;
+  const [linhas] = await banco.execute<RowDataPacket[]>(`SELECT id, DATE_FORMAT(data_lancamento, '%Y-%m-%d') AS dataEmissao
+    FROM lancamentos_financeiros WHERE id=? AND produtor_id=? AND tipo='SAIDA'${bloquear ? ' FOR UPDATE' : ''}`,
+    [id, produtorId]);
+  return linhas[0];
+}
+
+async function listarMovimentosGado(produtorId: number, dataEmissao: string) {
+    const [movimentos] = await pool.execute<RowDataPacket[]>(`
+      SELECT 'COMPRA' AS tipo, aq.id, aq.numero_nota_fiscal AS notaFiscal, aq.fornecedor AS parceiro,
+        aq.referencia, ar.inscricao, aq.quantidade, NULL AS status
+      FROM aquisicoes_animais aq LEFT JOIN areas ar ON ar.id=aq.area_id
+      WHERE aq.produtor_id=? AND aq.data_compra=? AND EXISTS (SELECT 1 FROM animais a WHERE a.aquisicao_id=aq.id AND a.produtor_id=aq.produtor_id)
+      UNION ALL
+      SELECT 'VENDA', v.id, v.numero_nota_fiscal, v.comprador_nome, NULL, ar.inscricao,
+        (SELECT COUNT(*) FROM venda_animais va WHERE va.venda_id=v.id), v.status
+      FROM vendas v LEFT JOIN areas ar ON ar.id=v.area_id
+      WHERE v.produtor_id=? AND v.data_emissao=?
+      ORDER BY tipo, parceiro, notaFiscal, id`,
+      [produtorId, dataEmissao, produtorId, dataEmissao]);
+    return movimentos.map(m => ({ ...m, id: Number(m.id), quantidade: Number(m.quantidade) }));
+}
+
+app.get('/api/financeiro/movimentos-gado', async (req, res, next) => {
+  try {
+    const dataEmissao = String(req.query.dataEmissao ?? '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dataEmissao) || !Number.isFinite(Date.parse(dataEmissao)) ||
+        new Date(dataEmissao).toISOString().slice(0, 10) !== dataEmissao) {
+      return res.status(400).json({ mensagem: 'Informe uma data de emissão válida.' });
+    }
+    res.json({ dataEmissao, movimentos: await listarMovimentosGado(produtorDaSessao(res), dataEmissao) });
+  } catch (erro) { next(erro); }
+});
+
+app.get('/api/financeiro/lancamentos/:id/vinculo-gado', async (req, res, next) => {
+  try {
+    const produtorId = produtorDaSessao(res);
+    const despesa = await buscarDespesaGado(pool, req.params.id, produtorId);
+    if (!despesa) return res.status(404).json({ mensagem: 'Despesa não encontrada.' });
+    res.json({ dataEmissao: despesa.dataEmissao, movimentos: await listarMovimentosGado(produtorId, despesa.dataEmissao) });
+  } catch (erro) { next(erro); }
+});
+
+async function validarVinculoGado(conexao: PoolConnection, produtorId: number, dataEmissao: string, tipoLancamento: string, valor: unknown) {
+  if (valor == null) return { vendaId: null, aquisicaoId: null };
+  const vinculo = valor as Partial<{ tipo: string; id: number }>;
+  const { tipo, id } = vinculo;
+  if (tipoLancamento !== 'SAIDA' || (tipo !== 'COMPRA' && tipo !== 'VENDA') ||
+      typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) throw new Error('VINCULO_GADO_INVALIDO');
+  const consulta = tipo === 'VENDA'
+    ? 'SELECT id FROM vendas WHERE id=? AND produtor_id=? AND data_emissao=? FOR SHARE'
+    : `SELECT id FROM aquisicoes_animais aq WHERE id=? AND produtor_id=? AND data_compra=?
+       AND EXISTS (SELECT 1 FROM animais a WHERE a.aquisicao_id=aq.id AND a.produtor_id=aq.produtor_id) FOR SHARE`;
+  const [movimentos] = await conexao.execute<RowDataPacket[]>(consulta, [id, produtorId, dataEmissao]);
+  if (!movimentos.length) throw new Error('VINCULO_GADO_DATA_INVALIDA');
+  return { vendaId: tipo === 'VENDA' ? id : null, aquisicaoId: tipo === 'COMPRA' ? id : null };
+}
+
+app.put('/api/financeiro/lancamentos/:id/vinculo-gado', async (req, res, next) => {
+  const vinculo: unknown = req.body?.vinculo;
+  if (vinculo === undefined) {
+    return res.status(400).json({ mensagem: 'Selecione uma compra ou venda válida.' });
+  }
+  try {
+    const produtorId = produtorDaSessao(res);
+    const conexao = await pool.getConnection();
+    try {
+      await conexao.beginTransaction();
+      const despesa = await buscarDespesaGado(conexao, req.params.id, produtorId, true);
+      if (!despesa) {
+        await conexao.rollback();
+        return res.status(404).json({ mensagem: 'Despesa não encontrada.' });
+      }
+      await validarDataTrava(produtorId, despesa.dataEmissao, conexao);
+
+      const { vendaId, aquisicaoId } = await validarVinculoGado(conexao, produtorId, despesa.dataEmissao, 'SAIDA', vinculo);
+      await conexao.execute(`UPDATE lancamentos_financeiros SET despesa_venda_id=?, despesa_aquisicao_id=?
+        WHERE id=? AND produtor_id=?`, [vendaId, aquisicaoId, despesa.id, produtorId]);
+      await conexao.commit();
+      res.status(204).end();
+    } catch (erro) { await conexao.rollback(); throw erro; } finally { conexao.release(); }
   } catch (erro) { next(erro); }
 });
 
@@ -1042,40 +1238,85 @@ app.get('/api/financeiro/extrato', async (req, res, next) => {
   } catch (erro) { next(erro); }
 });
 
+const colunasDataDre = new Map([
+  ['PAGAMENTO','data_efetivacao'],
+  ['VENCIMENTO','data_vencimento']
+]);
+
+function parcelasDre(colunaData: string, porMes: boolean) {
+  const mes = porMes ? `DATE_FORMAT(l.${colunaData},'%Y-%m')` : "''";
+  return `SELECT l.venda_id, ${mes} AS mes, SUM(l.valor) AS valor,
+      MIN(l.${colunaData}) AS data_referencia
+    FROM lancamentos_financeiros l
+    WHERE l.produtor_id=? AND l.tipo='ENTRADA' AND l.venda_id IS NOT NULL
+      AND l.${colunaData}>=? AND l.${colunaData}${porMes ? '<' : '<='}?
+    GROUP BY l.venda_id,mes`;
+}
+
+async function consultarDre(produtorId: number, colunaData: string, inicio: string, fim: string, analise: boolean) {
+  const mes = (data: string) => analise ? `DATE_FORMAT(${data},'%Y-%m')` : "''";
+  const limite = analise ? '<' : '<=';
+  const [detalhes] = await pool.query<RowDataPacket[]>(`
+    SELECT mes,grupo,categoria,detalhe,CAST(SUM(valor) AS DOUBLE) AS valor FROM (
+      SELECT ${mes('l.'+colunaData)} AS mes,
+        CASE WHEN l.tipo='ENTRADA' THEN 'RECEITA' ELSE 'DESPESA' END AS grupo,
+        CASE WHEN LOWER(l.categoria)='venda de animais' THEN 'Venda de animais' ELSE l.categoria END AS categoria,
+        COALESCE(NULLIF(TRIM(v.comprador_nome),''),NULLIF(TRIM(fc.nome),''),
+          NULLIF(TRIM(l.fornecedor_cliente),''),'Sem fornecedor ou cliente') AS detalhe,l.valor
+      FROM lancamentos_financeiros l
+      LEFT JOIN vendas v ON v.id=l.venda_id AND v.produtor_id=l.produtor_id AND l.tipo='ENTRADA'
+      LEFT JOIN fornecedores_clientes fc ON fc.id=l.fornecedor_cliente_id AND fc.produtor_id=l.produtor_id
+      WHERE l.produtor_id=? AND l.tipo<>'COMPRA_GADO' AND l.${colunaData}>=? AND l.${colunaData}${limite}?
+      UNION ALL
+      SELECT p.mes,${analise ? "'CUSTO','Custo dos animais vendidos'" : "'DESPESA','Custo de aquisição de gado'"},
+        COALESCE(NULLIF(TRIM(a.fornecedor),''),'Sem fornecedor ou cliente'),
+        COALESCE(a.valor_compra,0) * COALESCE(p.valor/NULLIF(v.valor_total,0),0)
+      FROM (${parcelasDre(colunaData,analise)}) p
+      JOIN vendas v ON v.id=p.venda_id AND v.produtor_id=? AND v.status='CONCLUIDA'
+      JOIN venda_animais va ON va.venda_id=v.id
+      JOIN animais a ON a.id=va.animal_id AND a.produtor_id=v.produtor_id
+    ) dre GROUP BY mes,grupo,categoria,detalhe ORDER BY mes,grupo DESC,categoria,detalhe`,
+    [produtorId,inicio,fim,produtorId,inicio,fim,produtorId]);
+
+  const categorias = new Map<string, {mes:string; grupo:string; categoria:string; valor:number; detalhes:{nome:string; valor:number}[]}>();
+  for (const item of detalhes) {
+    const chave = JSON.stringify([item.mes,item.grupo,item.categoria]);
+    let linha = categorias.get(chave);
+    if (!linha) {
+      linha = {mes:item.mes,grupo:item.grupo,categoria:item.categoria,valor:0,detalhes:[]};
+      categorias.set(chave,linha);
+    }
+    linha.valor = Number((linha.valor + item.valor).toFixed(2));
+    linha.detalhes.push({nome:item.detalhe,valor:item.valor});
+  }
+  return {linhas:[...categorias.values()],detalhes};
+}
+
 app.get('/api/financeiro/dre', async (req, res, next) => {
   try {
     const dataInicio = String(req.query.dataInicio ?? '');
     const dataFim = String(req.query.dataFim ?? '');
-    const criterioData=String(req.query.criterioData??'LANCAMENTO');
-    const colunasData:Record<string,string>={LANCAMENTO:'data_lancamento',VENCIMENTO:'data_vencimento',PAGAMENTO:'data_efetivacao'};
-    const colunaData=colunasData[criterioData];
+    const criterioData=String(req.query.criterioData??'PAGAMENTO');
+    const colunaData=colunasDataDre.get(criterioData);
     const dataValida = /^\d{4}-\d{2}-\d{2}$/;
     if (!dataValida.test(dataInicio) || !dataValida.test(dataFim) || dataInicio > dataFim || !colunaData) {
       return res.status(400).json({ mensagem: 'Informe um período válido para gerar a DRE' });
     }
-    const [linhas] = await pool.query<RowDataPacket[]>(
-      `SELECT grupo,categoria,CAST(SUM(valor) AS DOUBLE) AS valor FROM (
-         SELECT CASE WHEN tipo='ENTRADA' THEN 'RECEITA' ELSE 'DESPESA' END AS grupo,categoria,valor
-         FROM lancamentos_financeiros
-         WHERE produtor_id=? AND tipo<>'COMPRA_GADO' AND ${colunaData} BETWEEN ? AND ?
-         UNION ALL
-         SELECT 'DESPESA','Custo de aquisição de gado',COALESCE(a.valor_compra,0)
-         FROM vendas v JOIN venda_animais va ON va.venda_id=v.id JOIN animais a ON a.id=va.animal_id
-         WHERE v.produtor_id=? AND v.status='CONCLUIDA' AND v.data_emissao BETWEEN ? AND ?
-       ) dre GROUP BY grupo,categoria ORDER BY grupo DESC,categoria`,
-      [produtorDaSessao(res),dataInicio,dataFim,produtorDaSessao(res),dataInicio,dataFim]
-    );
-    const receitas = linhas.filter((linha) => linha.grupo === 'RECEITA').map((linha) => ({ categoria: linha.categoria, valor: Number(linha.valor) }));
-    const despesas = linhas.filter((linha) => linha.grupo === 'DESPESA').map((linha) => ({ categoria: linha.categoria, valor: Number(linha.valor) }));
+
+    const {linhas} = await consultarDre(produtorDaSessao(res),colunaData,dataInicio,dataFim,false);
+    const receitas = linhas.filter(l => l.grupo==='RECEITA').map(({categoria,valor,detalhes}) => ({categoria,valor,detalhes}));
+    const despesas = linhas.filter(l => l.grupo==='DESPESA').map(({categoria,valor,detalhes}) => ({categoria,valor,detalhes}));
     const totalReceitas = receitas.reduce((total, item) => total + item.valor, 0);
     const totalDespesas = despesas.reduce((total, item) => total + item.valor, 0);
     const [animaisVendidos] = await pool.query<RowDataPacket[]>(`SELECT a.id,a.brinco,a.sexo,
       DATE_FORMAT(a.data_compra,'%Y-%m-%d') AS dataCompra,DATE_FORMAT(v.data_emissao,'%Y-%m-%d') AS dataVenda,
       TIMESTAMPDIFF(MONTH,a.data_nascimento,v.data_emissao) AS idadeMeses,
-      CAST(COALESCE(a.valor_compra,0) AS DOUBLE) AS valorCompra,
-      CAST(COALESCE(v.valor_total,0)/(SELECT COUNT(*) FROM venda_animais vx WHERE vx.venda_id=v.id) AS DOUBLE) AS valorVenda
-      FROM vendas v JOIN venda_animais va ON va.venda_id=v.id JOIN animais a ON a.id=va.animal_id
-      WHERE v.produtor_id=? AND v.status='CONCLUIDA' AND v.data_emissao BETWEEN ? AND ? ORDER BY v.data_emissao,a.brinco`,[produtorDaSessao(res),dataInicio,dataFim]);
+      CAST(COALESCE(a.valor_compra,0)*COALESCE(p.valor/NULLIF(v.valor_total,0),0) AS DOUBLE) AS valorCompra,
+      CAST(p.valor/(SELECT COUNT(*) FROM venda_animais vx WHERE vx.venda_id=v.id) AS DOUBLE) AS valorVenda
+      FROM (${parcelasDre(colunaData,false)}) p
+      JOIN vendas v ON v.id=p.venda_id AND v.produtor_id=? AND v.status='CONCLUIDA'
+      JOIN venda_animais va ON va.venda_id=v.id JOIN animais a ON a.id=va.animal_id AND a.produtor_id=v.produtor_id
+      ORDER BY p.data_referencia,a.brinco`,[produtorDaSessao(res),dataInicio,dataFim,produtorDaSessao(res)]);
     res.json({ dataInicio, dataFim, receitas, despesas, totalReceitas, totalDespesas,
       resultado: Number((totalReceitas - totalDespesas).toFixed(2)),
       animaisVendidos: animaisVendidos.map(a=>({...a,id:Number(a.id),idadeMeses:a.idadeMeses===null?null:Number(a.idadeMeses),
@@ -1085,38 +1326,17 @@ app.get('/api/financeiro/dre', async (req, res, next) => {
 
 app.get('/api/financeiro/dre-analise', async (req,res,next)=>{
   try{
-    const mesFinal=String(req.query.mesFinal??''),criterioData=String(req.query.criterioData??'LANCAMENTO');
-    const colunasData:Record<string,string>={LANCAMENTO:'data_lancamento',VENCIMENTO:'data_vencimento',PAGAMENTO:'data_efetivacao'};
-    const colunaData=colunasData[criterioData];
+    const mesFinal=String(req.query.mesFinal??''),criterioData=String(req.query.criterioData??'PAGAMENTO');
+    const colunaData=colunasDataDre.get(criterioData);
     if(!/^\d{4}-\d{2}$/.test(mesFinal)||!colunaData)return res.status(400).json({mensagem:'Informe um mês e um critério de data válidos para a análise da DRE'});
     const ano=Number(mesFinal.slice(0,4)),mes=Number(mesFinal.slice(5,7));
     if(ano!==new Date().getFullYear()||mes<1||mes>12)return res.status(400).json({mensagem:'A análise deve usar o ano corrente'});
     const inicio=`${ano}-01-01`,fim=dataMesSeguinte(`${mesFinal}-01`,1);
-    const [linhas]=await pool.query<RowDataPacket[]>(`SELECT mes,grupo,categoria,CAST(SUM(valor) AS DOUBLE) AS valor FROM (
-      SELECT DATE_FORMAT(${colunaData},'%Y-%m') AS mes,
-        CASE WHEN tipo='ENTRADA' THEN 'RECEITA' ELSE 'DESPESA' END AS grupo,categoria,valor
-      FROM lancamentos_financeiros WHERE produtor_id=? AND tipo<>'COMPRA_GADO' AND ${colunaData}>=? AND ${colunaData}<?
-      UNION ALL
-      SELECT DATE_FORMAT(v.data_emissao,'%Y-%m'),'CUSTO','Custo dos animais vendidos',COALESCE(a.valor_compra,0)
-      FROM vendas v JOIN venda_animais va ON va.venda_id=v.id JOIN animais a ON a.id=va.animal_id
-      WHERE v.produtor_id=? AND v.status='CONCLUIDA' AND v.data_emissao>=? AND v.data_emissao<?
-      ) dre GROUP BY mes,grupo,categoria ORDER BY mes,grupo DESC,categoria`,[produtorDaSessao(res),inicio,fim,produtorDaSessao(res),inicio,fim]);
-    const [linhasDetalhe]=await pool.query<RowDataPacket[]>(`SELECT mes,grupo,categoria,detalhe,CAST(SUM(valor) AS DOUBLE) AS valor FROM (
-      SELECT DATE_FORMAT(${colunaData},'%Y-%m') AS mes,
-        CASE WHEN tipo='ENTRADA' THEN 'RECEITA' ELSE 'DESPESA' END AS grupo,categoria,
-        COALESCE(NULLIF(TRIM(fornecedor_cliente),''),'Sem fornecedor ou cliente') AS detalhe,valor
-      FROM lancamentos_financeiros WHERE produtor_id=? AND tipo<>'COMPRA_GADO' AND ${colunaData}>=? AND ${colunaData}<?
-      UNION ALL
-      SELECT DATE_FORMAT(v.data_emissao,'%Y-%m'),'CUSTO','Custo dos animais vendidos',
-        COALESCE(NULLIF(TRIM(a.fornecedor),''),'Sem fornecedor ou cliente'),COALESCE(a.valor_compra,0)
-      FROM vendas v JOIN venda_animais va ON va.venda_id=v.id JOIN animais a ON a.id=va.animal_id
-      WHERE v.produtor_id=? AND v.status='CONCLUIDA' AND v.data_emissao>=? AND v.data_emissao<?
-      ) dre GROUP BY mes,grupo,categoria,detalhe ORDER BY grupo DESC,categoria,detalhe,mes`,[produtorDaSessao(res),inicio,fim,produtorDaSessao(res),inicio,fim]);
+    const {linhas,detalhes} = await consultarDre(produtorDaSessao(res),colunaData,inicio,fim,true);
     const meses=Array.from({length:mes},(_,i)=>`${ano}-${String(i+1).padStart(2,'0')}`);
     const totais=new Map<string,number>();for(const l of linhas)totais.set(`${l.mes}|${l.grupo}`,(totais.get(`${l.mes}|${l.grupo}`)??0)+Number(l.valor));
     const anteriores=new Map<string,number>();
     const dados=linhas.map(l=>{const valor=Number(l.valor),chave=`${l.grupo}|${l.categoria}`,anterior=anteriores.get(chave)??0;anteriores.set(chave,valor);return{mes:l.mes,grupo:l.grupo,categoria:l.categoria,valor,vertical:totais.get(`${l.mes}|${l.grupo}`)?Number((valor/(totais.get(`${l.mes}|${l.grupo}`)??1)*100).toFixed(2)):0,horizontal:anterior?Number(((valor-anterior)/anterior*100).toFixed(2)):null};});
-    const detalhes=linhasDetalhe.map(l=>({mes:l.mes,grupo:l.grupo,categoria:l.categoria,detalhe:l.detalhe,valor:Number(l.valor)}));
     res.json({inicio,mesFinal,meses,dados,detalhes});
   }catch(erro){next(erro);}
 });
@@ -1183,7 +1403,7 @@ app.get('/api/financeiro/resultado-inscricoes',async(req,res,next)=>{try{
 app.post('/api/financeiro/lancamentos', async (req, res, next) => {
   try {
     const produtorId=produtorDaSessao(res);
-    const { contaBancariaId, tipo, categoria, subcategoria, descricao, fornecedorClienteId, valor, dataLancamento, dataVencimento, dataEfetivacao, areaId, pastoId, recorrente, quantidadeParcelas } = req.body;
+    const { contaBancariaId, tipo, categoria, subcategoria, descricao, fornecedorClienteId, valor, dataLancamento, dataVencimento, dataEfetivacao, areaId, pastoId, recorrente, quantidadeParcelas, vinculoGado } = req.body;
     const descricaoLancamento = tipo === 'COMPRA_GADO' ? String(descricao ?? '').trim() || 'Aquisição de gado' : String(descricao ?? '').trim();
     if (!contaBancariaId || !['ENTRADA','SAIDA','COMPRA_GADO'].includes(tipo) || !String(categoria ?? '').trim() || !String(subcategoria??'').trim() || !descricaoLancamento || !Number.isInteger(Number(fornecedorClienteId)) || !(Number(valor) > 0) || !dataLancamento || !dataVencimento) {
       return res.status(400).json({ mensagem: 'Conta, tipo, categoria, subcategoria, fornecedor/cliente, valor total, emissão e vencimento são obrigatórios; a descrição só é obrigatória quando não for compra de gado' });
@@ -1204,6 +1424,7 @@ app.post('/api/financeiro/lancamentos', async (req, res, next) => {
     const ids: number[] = [];
     try {
       await conexao.beginTransaction();
+      const { vendaId, aquisicaoId } = await validarVinculoGado(conexao, produtorId, dataLancamento, tipo, vinculoGado);
       const[parceiros]=await conexao.query<RowDataPacket[]>(`SELECT id,nome FROM fornecedores_clientes WHERE id=? AND produtor_id=? AND ativo=TRUE AND ${tipo==='ENTRADA'?'cliente':'fornecedor'}=TRUE`,[fornecedorClienteId,produtorId]);if(!parceiros.length)throw new Error('FORNECEDOR_CLIENTE_INVALIDO');
       const[contas]=await conexao.query<RowDataPacket[]>('SELECT id FROM contas_bancarias WHERE id=? AND produtor_id=?',[contaBancariaId,produtorId]);if(!contas.length)throw new Error('CONTA_INEXISTENTE');
       if(areaId){const[areas]=await conexao.query<RowDataPacket[]>('SELECT id FROM areas WHERE id=? AND produtor_id=?',[areaId,produtorId]);if(!areas.length)throw new Error('AREA_INEXISTENTE');}
@@ -1212,8 +1433,8 @@ app.post('/api/financeiro/lancamentos', async (req, res, next) => {
         const vencimento = proximoMes(dataVencimento, indice);
         const descricaoParcela = parcelas > 1 ? `${descricaoLancamento} (${indice + 1}/${parcelas})` : descricaoLancamento;
         const [resultado] = await conexao.execute<ResultSetHeader>(`INSERT INTO lancamentos_financeiros
-          (produtor_id,conta_bancaria_id,tipo,categoria,subcategoria,descricao,fornecedor_cliente,fornecedor_cliente_id,valor,data_vencimento,data_efetivacao,data_lancamento,area_id,pasto_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-          [produtorId,contaBancariaId,tipo,String(categoria).trim(),String(subcategoria??'').trim().slice(0,100)||null,descricaoParcela,parceiros[0].nome,fornecedorClienteId,Number(valor),vencimento,indice === 0 ? dataEfetivacao||null : null,dataLancamento,areaId||null,pastoId||null]);
+          (produtor_id,conta_bancaria_id,tipo,categoria,subcategoria,descricao,fornecedor_cliente,fornecedor_cliente_id,valor,data_vencimento,data_efetivacao,data_lancamento,area_id,pasto_id,despesa_venda_id,despesa_aquisicao_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [produtorId,contaBancariaId,tipo,String(categoria).trim(),String(subcategoria??'').trim().slice(0,100)||null,descricaoParcela,parceiros[0].nome,fornecedorClienteId,Number(valor),vencimento,indice === 0 ? dataEfetivacao||null : null,dataLancamento,areaId||null,pastoId||null,indice === 0 ? vendaId : null,indice === 0 ? aquisicaoId : null]);
         ids.push(resultado.insertId);
       }
       await conexao.commit();
@@ -1224,20 +1445,53 @@ app.post('/api/financeiro/lancamentos', async (req, res, next) => {
 
 app.put('/api/financeiro/lancamentos/:id', async (req, res, next) => {
   try {
-    const { contaBancariaId, tipo, categoria, subcategoria, descricao, fornecedorClienteId, valor, dataLancamento, dataVencimento, dataEfetivacao, areaId, pastoId } = req.body;
-    const produtorId=produtorDaSessao(res);const[atuais]=await pool.query<RowDataPacket[]>(`SELECT DATE_FORMAT(COALESCE(v.data_emissao,l.data_lancamento),'%Y-%m-%d') AS dataEmissao FROM lancamentos_financeiros l LEFT JOIN vendas v ON v.id=l.venda_id WHERE l.id=? AND l.produtor_id=?`,[req.params.id,produtorId]);
-    if(!atuais[0])return res.status(404).json({mensagem:'Lançamento financeiro não encontrado'});
-    const emissao=String(dataLancamento||atuais[0].dataEmissao);
-    if(dataEfetivacao&&dataEfetivacao<emissao)return res.status(400).json({mensagem:'A data de pagamento ou recebimento não pode ser menor que a data de emissão'});
-    await validarDataTrava(Number(res.locals.sessao.produtorId),String(atuais[0].dataEmissao));
+    const { contaBancariaId, tipo, categoria, subcategoria, descricao, fornecedorClienteId, valor, dataLancamento, dataVencimento, dataEfetivacao, areaId, pastoId, vinculoGado } = req.body;
+    const produtorId=produtorDaSessao(res);
     const descricaoLancamento = tipo === 'COMPRA_GADO' ? String(descricao ?? '').trim() || 'Aquisição de gado' : String(descricao ?? '').trim();
     if (!contaBancariaId || !['ENTRADA','SAIDA','COMPRA_GADO'].includes(tipo) || !String(categoria ?? '').trim() || !String(subcategoria??'').trim() || !descricaoLancamento || !Number.isInteger(Number(fornecedorClienteId)) || !(Number(valor) > 0) || !dataVencimento) return res.status(400).json({ mensagem: 'Conta, tipo, categoria, subcategoria, fornecedor/cliente, valor total e vencimento são obrigatórios; a descrição só é obrigatória quando não for compra de gado' });
     {const classificacao=tipo==='ENTRADA'?'receita':'despesa';const[vinculos]=await pool.query<RowDataPacket[]>(`SELECT s.id FROM subcategorias_despesa s JOIN categorias_despesa c ON c.id=s.categoria_id WHERE c.produtor_id=? AND c.nome=? AND c.${classificacao}=TRUE AND s.nome=?`,[produtorId,String(categoria).trim(),String(subcategoria).trim()]);if(!vinculos.length)return res.status(400).json({mensagem:`Selecione uma categoria de ${classificacao} e uma subcategoria vinculada`});}
     if (tipo === 'ENTRADA' && !areaId) return res.status(400).json({ mensagem: 'Toda receita, incluindo venda de gado, deve estar vinculada a uma área' });
-    const conexao=await pool.getConnection();let parceiroNome='';try{await validarReferencias(conexao,produtorId,Number(contaBancariaId),areaId?Number(areaId):null,pastoId?Number(pastoId):null);const[parceiros]=await conexao.query<RowDataPacket[]>(`SELECT nome FROM fornecedores_clientes WHERE id=? AND produtor_id=? AND ativo=TRUE AND ${tipo==='ENTRADA'?'cliente':'fornecedor'}=TRUE`,[fornecedorClienteId,produtorId]);if(!parceiros.length)throw new Error('FORNECEDOR_CLIENTE_INVALIDO');parceiroNome=String(parceiros[0].nome);}finally{conexao.release();}
-    const [resultado] = await pool.execute<ResultSetHeader>(`UPDATE lancamentos_financeiros SET conta_bancaria_id=?,tipo=?,categoria=?,subcategoria=?,descricao=?,fornecedor_cliente=?,fornecedor_cliente_id=?,valor=?,data_lancamento=?,data_vencimento=?,data_efetivacao=?,area_id=?,pasto_id=? WHERE id=? AND produtor_id=?`,
-      [contaBancariaId,tipo,String(categoria).trim(),String(subcategoria??'').trim().slice(0,100)||null,descricaoLancamento,parceiroNome,fornecedorClienteId,Number(valor),emissao,dataVencimento,dataEfetivacao||null,areaId||null,pastoId||null,req.params.id,produtorId]);
-    if (!resultado.affectedRows) return res.status(404).json({ mensagem: 'Lançamento financeiro não encontrado' });
+    const conexao = await pool.getConnection();
+    try {
+      await conexao.beginTransaction();
+      const [atuais] = await conexao.execute<RowDataPacket[]>(`SELECT data_lancamento AS dataLancamento, venda_id AS vendaId,
+        despesa_venda_id AS despesaVendaId, despesa_aquisicao_id AS despesaAquisicaoId
+        FROM lancamentos_financeiros WHERE id=? AND produtor_id=? FOR UPDATE`, [req.params.id, produtorId]);
+      const atual = atuais[0];
+      if (!atual) {
+        await conexao.rollback();
+        return res.status(404).json({ mensagem: 'Lançamento financeiro não encontrado' });
+      }
+      let dataOriginal = atual.dataLancamento;
+      if (atual.vendaId) {
+        const [vendas] = await conexao.execute<RowDataPacket[]>('SELECT data_emissao AS dataEmissao FROM vendas WHERE id=? AND produtor_id=?', [atual.vendaId, produtorId]);
+        dataOriginal = vendas[0]?.dataEmissao ?? dataOriginal;
+      }
+      const emissao = String(dataLancamento || dataOriginal);
+      if (dataEfetivacao && dataEfetivacao < emissao) {
+        await conexao.rollback();
+        return res.status(400).json({ mensagem: 'A data de pagamento ou recebimento não pode ser menor que a data de emissão' });
+      }
+      await validarDataTrava(produtorId, dataOriginal, conexao);
+      const vinculoAtual = atual.despesaVendaId ? { tipo: 'VENDA', id: Number(atual.despesaVendaId) }
+        : atual.despesaAquisicaoId ? { tipo: 'COMPRA', id: Number(atual.despesaAquisicaoId) } : null;
+      if (tipo !== 'SAIDA' && vinculoAtual && vinculoGado !== null) {
+        await conexao.rollback();
+        return res.status(409).json({ mensagem: 'Remova o vínculo com o gado antes de mudar o tipo da despesa.' });
+      }
+      const alterarVinculo = vinculoGado !== undefined;
+      if (vinculoAtual && !alterarVinculo && emissao !== atual.dataLancamento) {
+        await validarVinculoGado(conexao, produtorId, emissao, tipo, vinculoAtual);
+      }
+      const { vendaId, aquisicaoId } = await validarVinculoGado(conexao, produtorId, emissao, tipo, vinculoGado);
+      await validarReferencias(conexao, produtorId, Number(contaBancariaId), areaId ? Number(areaId) : null, pastoId ? Number(pastoId) : null);
+      const [parceiros] = await conexao.query<RowDataPacket[]>(`SELECT nome FROM fornecedores_clientes WHERE id=? AND produtor_id=? AND ativo=TRUE AND ${tipo==='ENTRADA'?'cliente':'fornecedor'}=TRUE`, [fornecedorClienteId, produtorId]);
+      if (!parceiros.length) throw new Error('FORNECEDOR_CLIENTE_INVALIDO');
+      await conexao.execute(`UPDATE lancamentos_financeiros SET conta_bancaria_id=?,tipo=?,categoria=?,subcategoria=?,descricao=?,fornecedor_cliente=?,fornecedor_cliente_id=?,valor=?,data_lancamento=?,data_vencimento=?,data_efetivacao=?,area_id=?,pasto_id=?,
+        despesa_venda_id=IF(?, ?, despesa_venda_id), despesa_aquisicao_id=IF(?, ?, despesa_aquisicao_id) WHERE id=? AND produtor_id=?`,
+        [contaBancariaId,tipo,String(categoria).trim(),String(subcategoria??'').trim().slice(0,100)||null,descricaoLancamento,parceiros[0].nome,fornecedorClienteId,Number(valor),emissao,dataVencimento,dataEfetivacao||null,areaId||null,pastoId||null,alterarVinculo,vendaId,alterarVinculo,aquisicaoId,req.params.id,produtorId]);
+      await conexao.commit();
+    } catch (erro) { await conexao.rollback(); throw erro; } finally { conexao.release(); }
     res.json({ id: Number(req.params.id) });
   } catch (erro) { next(erro); }
 });
@@ -1301,6 +1555,8 @@ app.use((erro: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if(erro instanceof Error&&erro.message==='AREA_INEXISTENTE')return res.status(404).json({mensagem:'Área não encontrada para este cliente'});
   if(erro instanceof Error&&erro.message==='CONTA_INEXISTENTE')return res.status(404).json({mensagem:'Conta bancária não encontrada para este cliente'});
   if(erro instanceof Error&&erro.message==='FORNECEDOR_CLIENTE_INVALIDO')return res.status(400).json({mensagem:'Selecione um cliente ativo para a receita ou um fornecedor ativo para a despesa'});
+  if (erro instanceof Error && erro.message === 'VINCULO_GADO_INVALIDO') return res.status(400).json({ mensagem: 'Selecione uma compra ou venda válida para a despesa.' });
+  if (erro instanceof Error && erro.message === 'VINCULO_GADO_DATA_INVALIDA') return res.status(400).json({ mensagem: 'O movimento deve pertencer ao produtor e ter a mesma data de emissão da despesa.' });
   if (erro instanceof Error && erro.message === 'ANIMAIS_TRANSFERENCIA_INVALIDOS') {
     return res.status(400).json({ mensagem: 'Um ou mais animais não existem ou não estão ativos' });
   }

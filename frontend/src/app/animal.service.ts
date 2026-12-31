@@ -1,7 +1,7 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
-import { Animal, EdicaoAnimalRelatorio } from './animal.model';
+import { Animal, EdicaoAnimalRelatorio, NotaEntradaAnimais } from './animal.model';
 
 @Injectable({ providedIn: 'root' })
 export class AnimalService {
@@ -18,6 +18,11 @@ export class AnimalService {
 
   listarPorArea(areaId: number): Observable<Animal[]> {
     return this.http.get<Animal[]>(this.url, { params: new HttpParams().set('areaId', areaId) });
+  }
+
+  consultarEntradas(filtro: { notaFiscal: string; inicio: string; fim: string }): Observable<NotaEntradaAnimais[]> {
+    const params = new HttpParams({ fromObject: filtro });
+    return this.http.get<NotaEntradaAnimais[]>(`${this.url}/entradas`, { params });
   }
 
   criar(animal: Animal): Observable<Animal> {

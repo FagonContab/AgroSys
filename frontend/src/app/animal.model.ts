@@ -34,3 +34,14 @@ export interface Animal {
 export type EdicaoAnimalRelatorio = Partial<Pick<Animal, 'sexo' | 'dataNascimento' | 'peso'>> & {
   localizacao?: { areaId: number; pastoId: number };
 };
+
+export interface NotaEntradaAnimais {
+  id: number;
+  dataCompra: string | null;
+  numeroNotaFiscal: string;
+  fornecedor: string | null;
+  inscricoes: string | null;
+  quantidade: number;
+  brinco: string;
+  valorRegistrado: number | null;
+}

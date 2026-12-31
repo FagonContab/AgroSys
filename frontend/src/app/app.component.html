@@ -16,6 +16,10 @@
           <span><strong>Aquisição em lote</strong><small>Entrada de vários animais pelo peso médio</small></span>
         </a>
         <a href="#cadastro-pastos" (click)="abrirPagina('cadastro-pastos')"><span class="submenu-icon" aria-hidden="true">P</span><span><strong>Pastos</strong><small>Cadastro e gestão dos pastos</small></span></a>
+        <a href="#consulta-entradas" (click)="abrirPagina('consulta-entradas')">
+          <span class="submenu-icon report-icon" aria-hidden="true">C</span>
+          <span><strong>Consulta de entradas</strong><small>Compras de animais por nota fiscal</small></span>
+        </a>
       </div>
     </details>
     <details class="nav-menu" name="menu-principal">
@@ -40,10 +44,6 @@
           <span class="submenu-icon report-icon" aria-hidden="true">P</span>
           <span><strong>Estoque de Gado por Pasto</strong><small>Histórico e consolidado por pasto</small></span>
         </a>
-        <a href="#controle-animais" (click)="abrirPagina('controle-animais'); gerarControleAnimais()">
-          <span class="submenu-icon report-icon" aria-hidden="true">C</span>
-          <span><strong>Controle de animais</strong><small>Entradas, saídas e saldo diário</small></span>
-        </a>
         <a href="#movimentacao-animais" (click)="abrirPagina('movimentacao-animais')">
           <span class="submenu-icon report-icon" aria-hidden="true">M</span>
           <span><strong>Entrada e Saída de Animais</strong><small>Movimentação anual por inscrição</small></span>
@@ -58,7 +58,7 @@
         </a>
         <a href="#relatorio-animais" (click)="abrirRelatorioAnimais()">
           <span class="submenu-icon report-icon" aria-hidden="true">R</span>
-          <span><strong>Animais cadastrados</strong><small>Consulta geral do rebanho</small></span>
+          <span><strong>Animais Cadastrados - Individual</strong><small>Consulta geral do rebanho</small></span>
         </a>
         <a href="#transferencia-pastos" (click)="abrirPagina('transferencia-pastos')"><span class="submenu-icon transfer-icon" aria-hidden="true">T</span><span><strong>Transferência entre pastos</strong><small>Mova vários animais para um novo pasto</small></span></a>
       </div>
@@ -89,11 +89,11 @@
     <div class="dashboard-operation">
       <article class="dashboard-card"><span>Inscrições</span><strong>{{areas.length}}</strong><small>área(s) cadastrada(s)</small></article>
       <article class="dashboard-card"><span>Pastos</span><strong>{{totalPastos}}</strong><small>pasto(s) cadastrado(s)</small></article>
-      <article class="dashboard-card"><span>Animais</span><strong>{{total}}</strong><small>animal(is) no cadastro</small></article>
+      <article class="dashboard-card"><span>Animais</span><strong>{{total}}</strong><small>animal(is) ativo(s)</small></article>
     </div>
     <section class="card pasture-dashboard">
       <div class="list-header"><div><h2>Estoque de Gado por Pasto</h2><p>Consolidado geral por pasto.</p></div></div>
-      <div class="table-wrap dashboard-stock-table"><table><thead><tr><th>Pasto</th><th>Fêmeas por idade</th><th>Machos por idade</th><th class="right">Total</th></tr></thead><tbody>@for(pasto of consolidadoPorPasto;track pasto.pastoId){<tr><td><strong>{{pasto.pastoNome}}</strong></td><td class="age-summary-cell">@for(item of resumoIdadePastoTabela(pasto.pastoId, 'F');track item.faixa){<span>{{item.faixa}}: <b>{{item.total}}</b></span>}@empty{<span>—</span>}</td><td class="age-summary-cell">@for(item of resumoIdadePastoTabela(pasto.pastoId, 'M');track item.faixa){<span>{{item.faixa}}: <b>{{item.total}}</b></span>}@empty{<span>—</span>}</td><td class="right"><strong>{{pasto.total}}</strong></td></tr>}@empty{<tr><td colspan="4" class="empty">Nenhum animal vinculado a pasto.</td></tr>}</tbody></table></div>
+      <div class="table-wrap dashboard-stock-table"><table><thead><tr><th>Pasto</th><th>Fêmeas por idade</th><th>Machos por idade</th><th class="right">Total</th></tr></thead><tbody>@for(pasto of estoqueDashboardPorPasto;track pasto.pastoId){<tr><td><strong>{{pasto.pastoNome}}</strong></td><td class="age-summary-cell">@for(item of resumoIdadePastoTabela(pasto.pastoId, 'F', null);track item.faixa){<span>{{item.faixa}}: <b>{{item.total}}</b></span>}@empty{<span>—</span>}</td><td class="age-summary-cell">@for(item of resumoIdadePastoTabela(pasto.pastoId, 'M', null);track item.faixa){<span>{{item.faixa}}: <b>{{item.total}}</b></span>}@empty{<span>—</span>}</td><td class="right"><strong>{{pasto.total}}</strong></td></tr>}@empty{<tr><td colspan="4" class="empty">Nenhum animal vinculado a pasto.</td></tr>}</tbody></table></div>
     </section>
   </section>
   <section class="hero page-hero" [hidden]="paginaAtiva === 'inicio'">
@@ -137,6 +137,61 @@
   @if (mensagem) { <div class="alert success">{{ mensagem }}</div> }
   @if (erro) { <div class="alert error">{{ erro }}</div> }
 
+  @if (paginaAtiva === 'consulta-entradas') {
+    <section class="card list-card" aria-labelledby="titulo-consulta-entradas">
+      <div class="list-header">
+        <div>
+          <h2 id="titulo-consulta-entradas">Notas de entrada</h2>
+          @if (carregandoEntradas) {
+            <p role="status">Buscando notas de entrada…</p>
+          } @else if (!erroEntradas) {
+            <p>{{notasEntrada.length}} nota(s) na consulta</p>
+          }
+        </div>
+        <div class="animal-list-tools">
+          <form class="search" (ngSubmit)="buscarEntradas()">
+            <label>Nota fiscal<input type="search" name="notaFiscalEntradas" [(ngModel)]="filtroEntradas.notaFiscal"></label>
+            <label>Data inicial<input type="date" name="inicioEntradas" [(ngModel)]="filtroEntradas.inicio"></label>
+            <label>Data final<input type="date" name="fimEntradas" [(ngModel)]="filtroEntradas.fim"></label>
+            <button class="btn secondary" type="submit" [disabled]="carregandoEntradas">Buscar</button>
+          </form>
+          <button class="btn secondary" type="button" (click)="imprimirConsultaEntradas()" [disabled]="carregandoEntradas || !notasEntrada.length || !!erroEntradas">Gerar PDF / Imprimir</button>
+        </div>
+      </div>
+      @if (erroEntradas) {
+        <div class="alert error" role="alert">{{erroEntradas}}</div>
+      }
+      @if (!carregandoEntradas && !erroEntradas) {
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Aquisição</th><th>Nota fiscal</th><th>Fornecedor</th><th>Inscrição</th><th>Animais</th><th class="right">Valor registrado</th></tr></thead>
+            <tbody>
+              @for (nota of notasEntrada; track nota.id) {
+                <tr>
+                  <td>{{nota.dataCompra ? (nota.dataCompra | date:'dd/MM/yyyy') : '—'}}</td>
+                  <td><strong>{{nota.numeroNotaFiscal}}</strong></td>
+                  <td>{{nota.fornecedor ?? '—'}}</td>
+                  <td>{{nota.inscricoes ?? '—'}}</td>
+                  <td>{{nota.quantidade}}<small>{{nota.brinco}}</small></td>
+                  <td class="right">{{nota.valorRegistrado === null ? 'Não informado' : (nota.valorRegistrado | number:'1.2-2')}}</td>
+                </tr>
+              } @empty {
+                <tr><td colspan="6" class="empty">Nenhuma nota de entrada encontrada para os filtros informados.</td></tr>
+              }
+            </tbody>
+            <tfoot class="consulta-animais-total">
+              <tr>
+                <td colspan="4"><strong>Total de animais</strong></td>
+                <td><strong>{{totalAnimaisEntradas | number}}</strong></td>
+                <td class="right"><strong>{{totalValorEntradas | number:'1.2-2'}}</strong></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      }
+    </section>
+  }
+
   @if (paginaAtiva === 'consulta-saidas') {
     <section class="card list-card" id="consulta-saidas">
       <div class="list-header">
@@ -175,6 +230,13 @@
                 <tr><td colspan="6" class="empty">Nenhuma saída encontrada para os filtros informados.</td></tr>
               }
             </tbody>
+            <tfoot class="consulta-animais-total">
+              <tr>
+                <td colspan="4"><strong>Total de animais</strong></td>
+                <td><strong>{{totalAnimaisSaidas | number}}</strong></td>
+                <td class="right"><strong>{{totalValorSaidas | number:'1.2-2'}}</strong></td>
+              </tr>
+            </tfoot>
           </table>
         </div>
       }
@@ -182,6 +244,7 @@
   }
 
   <section class="sales-page" id="vendas" [hidden]="paginaAtiva !== 'vendas'">
+    @if (erroCarregarVendas) { <div class="alert error" role="alert">{{erroCarregarVendas}}</div> }
     @if(erroVenda){<div class="alert error">{{erroVenda}}</div>} @if(mensagemVenda){<div class="alert success">{{mensagemVenda}}</div>}
     <section class="card form-card" id="formulario-venda"><div class="section-title"><div><h2>{{editandoVendaId?'Alterar venda':'Nova venda'}}</h2><p>Os dados fiscais e do comprador são obrigatórios. O recebimento pode ser informado depois.</p></div></div>
       <div class="invoice-upload"><div><strong>Carregar notas fiscais de venda</strong><span>Selecione um ou vários PDFs ou imagens. Cada nota ficará pendente para completar a baixa.</span>@if(arquivoNotaFiscalVenda){<small>Arquivo: {{arquivoNotaFiscalVenda}}</small>}</div><label class="btn secondary" [class.disabled]="lendoNotaFiscalVenda">{{lendoNotaFiscalVenda?'Lendo notas...':'Selecionar notas fiscais'}}<input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp" [disabled]="lendoNotaFiscalVenda||baixaVendaRealizada" (change)="carregarNotaFiscalVenda($event)"></label></div>
@@ -190,11 +253,96 @@
         <label>Nome / razão social do comprador *<input formControlName="compradorNome" maxlength="150"></label><label>CPF / CNPJ do comprador *<input formControlName="compradorDocumento" maxlength="30"></label><label>Telefone<input formControlName="compradorTelefone" maxlength="30"></label><label>Endereço do comprador<input formControlName="compradorEndereco" maxlength="255"></label>
         <label [class.invalid-field]="formularioVenda.controls.valorTotal.touched && formularioVenda.controls.valorTotal.invalid">Valor total a receber *<input type="number" min=".01" step=".01" formControlName="valorTotal" required placeholder="0,00"><small class="field-error" *ngIf="formularioVenda.controls.valorTotal.touched && formularioVenda.controls.valorTotal.invalid">Informe um valor total maior que zero.</small></label><label [class.invalid-field]="formularioVenda.controls.dataPrimeiroVencimento.touched && formularioVenda.controls.dataPrimeiroVencimento.invalid">Primeiro vencimento *<input type="date" formControlName="dataPrimeiroVencimento" required><small class="field-error" *ngIf="formularioVenda.controls.dataPrimeiroVencimento.touched && formularioVenda.controls.dataPrimeiroVencimento.invalid">A data de vencimento é obrigatória.</small></label><label>Vendedor identificado na nota<input name="vendedorNotaVenda" [(ngModel)]="vendedorNotaVenda" [ngModelOptions]="{standalone:true}" maxlength="150" placeholder="Digite o vendedor"></label><label>Quantidade da nota<input type="number" name="quantidadeNotaVenda" [(ngModel)]="quantidadeNotaVenda" [ngModelOptions]="{standalone:true}" min="1" step="1" placeholder="Digite a quantidade"></label><label>Parcelas<input type="number" min="1" max="120" formControlName="quantidadeParcelas"></label><label>Conta para recebimento<select formControlName="contaBancariaId"><option [ngValue]="null">Definir posteriormente</option>@for(conta of contasBancarias;track conta.id){<option [ngValue]="conta.id">{{conta.nome}} — {{conta.banco}}</option>}</select><small>As parcelas abertas alimentarão o fluxo de caixa.</small></label>
         <label class="full">Observações<textarea rows="2" formControlName="observacoes"></textarea></label>
-      </div><div class="sale-animals"><div class="sale-link-data"><label>Inscrição que fará a venda *<select formControlName="areaId" (change)="alterarInscricaoVenda()"><option [ngValue]="null">Selecione</option>@for(area of areas;track area.id){<option [ngValue]="area.id">{{area.nome}} — {{area.inscricao}}</option>}</select></label><span><small>Brincos selecionados</small><strong>{{animaisSelecionadosVenda.size}}</strong></span></div><h3>Baixa dos animais por brinco *</h3><p>São exibidos animais ativos de qualquer lote pertencentes à inscrição selecionada.</p>@if(divergenciaQuantidadeVenda){<div class="quantity-warning">A nota informa <strong>{{quantidadeNotaVenda}}</strong> animal(is), mas há <strong>{{animaisSelecionadosVenda.size}}</strong> brinco(s) selecionado(s). Ajuste a seleção para continuar.</div>}<div class="animal-check-grid">@for(animal of animaisDisponiveisVenda;track animal.id){<label><input type="checkbox" [checked]="animal.id&&animaisSelecionadosVenda.has(animal.id)" (change)="animal.id&&alternarAnimalVenda(animal.id,$any($event.target).checked)"><span><strong>{{animal.brinco}}</strong><small>{{animal.nome||animal.raca||'Animal sem nome'}}</small></span></label>}@empty{<p class="empty">Selecione uma inscrição com animais ativos.</p>}</div></div>
+      </div>
+      <div class="sale-animals">
+        <div class="sale-link-data"><label>Inscrição que fará a venda *<select formControlName="areaId" (change)="alterarInscricaoVenda()"><option [ngValue]="null">Selecione</option>@for(area of areas;track area.id){<option [ngValue]="area.id">{{area.nome}} — {{area.inscricao}}</option>}</select></label><span><small>Brincos selecionados</small><strong>{{animaisSelecionadosVenda.size}}</strong></span></div>
+        <h3>Baixa dos animais por brinco *</h3>
+        <p>São exibidos animais ativos de qualquer lote pertencentes à inscrição selecionada.</p>
+        @if(divergenciaQuantidadeVenda){<div class="quantity-warning">A nota informa <strong>{{quantidadeNotaVenda}}</strong> animal(is), mas há <strong>{{animaisSelecionadosVenda.size}}</strong> brinco(s) selecionado(s). Ajuste a seleção para continuar.</div>}
+        <div class="animal-check-grid">
+          @for (animal of animaisDisponiveisVenda; track animal.id) {
+            @let idade = idadeMesesAnimal(animal);
+            <label>
+              <input type="checkbox" [checked]="animal.id && animaisSelecionadosVenda.has(animal.id)" (change)="animal.id && alternarAnimalVenda(animal.id, $any($event.target).checked)">
+              <span>
+                <strong>{{ animal.brinco }}</strong>
+                <small>{{ animal.nome || animal.raca || 'Animal sem nome' }}</small>
+                <small>Sexo: {{ animal.sexo === 'F' ? 'Fêmea' : 'Macho' }}</small>
+                <small>Idade: {{ idade === null ? 'Não informada' : idade + (idade === 1 ? ' mês' : ' meses') }}</small>
+                <small>Pasto: {{ animal.pastoNome || 'Sem pasto' }}</small>
+              </span>
+            </label>
+          } @empty {
+            <p class="empty">Selecione uma inscrição com animais ativos.</p>
+          }
+        </div>
+      </div>
       <div class="actions">@if(editandoVendaId){<button class="btn secondary" type="button" (click)="cancelarEdicaoVenda()">Sair</button>}@if(!baixaVendaRealizada){<button class="btn secondary" type="button" [disabled]="salvandoVenda" (click)="baixarAnimaisVenda()">{{salvandoVenda?'Baixando...':'1. Baixar animais'}}</button>}@else{<button class="btn primary" type="submit" [disabled]="salvandoVenda">{{salvandoVenda?'Concluindo...':'2. Concluir venda'}}</button>}</div></form>
       <section class="pending-batches sale-pending"><div class="pending-title"><div><h3>Notas de venda pendentes</h3><p>Selecione uma nota para completar os dados e vincular os brincos.</p></div><strong>{{rascunhosVenda.length}}</strong></div>@for(rascunho of rascunhosVenda;track rascunho.id){<article [class.current-draft]="rascunho.id===rascunhoVendaAtualId"><div><strong>{{rascunho.dados.compradorNome||'Comprador não identificado'}}</strong><span>{{rascunho.arquivo}} · {{rascunho.criadoEm|date:'dd/MM/yyyy HH:mm'}}</span></div><div class="pending-data"><span>Nota <b>{{rascunho.dados.numeroNotaFiscal||'—'}}</b></span><span>Quantidade <b>{{rascunho.quantidade??'—'}}</b></span><span>Valor <b>{{rascunho.dados.valorTotal!==null?(rascunho.dados.valorTotal|number:'1.2-2'):'Pendente'}}</b></span></div><div class="pending-actions"><button class="btn secondary" type="button" (click)="carregarRascunhoVenda(rascunho.id)">Completar venda</button><button class="btn danger-button" type="button" (click)="excluirRascunhoVenda(rascunho.id)">Excluir</button></div></article>}@empty{<div class="pending-empty">Nenhuma nota de venda pendente.</div>}</section>
     </section>
-    <section class="card list-card"><div class="list-header"><div><h2>Vendas realizadas</h2><p>Notas, animais baixados e situação dos valores a receber.</p></div></div><div class="table-wrap"><table><thead><tr><th>Emissão</th><th>Nota fiscal</th><th>Comprador</th><th>Inscrição</th><th>Animais</th><th class="right">Valor</th><th></th></tr></thead><tbody>@for(venda of vendas;track venda.id){<tr><td>{{venda.dataEmissao|date:'dd/MM/yyyy'}}</td><td><strong>{{venda.numeroNotaFiscal}}</strong></td><td>{{venda.compradorNome}}<small>{{venda.compradorDocumento}}</small></td><td>{{venda.inscricao}}</td><td>{{venda.animais.length}}<small>{{venda.animais.length?venda.animais[0].brinco:''}}</small></td><td class="right">{{venda.valorTotal!==null?(venda.valorTotal|number:'1.2-2'):'Pendente'}}</td><td class="right"><button type="button" (click)="editarVenda(venda)">Alterar</button></td></tr>}@empty{<tr><td colspan="7" class="empty">Nenhuma venda registrada.</td></tr>}</tbody></table></div></section>
+    <section class="card list-card">
+      <div class="list-header"><div><h2>Vendas realizadas</h2><p>Notas, animais baixados e situação dos valores a receber.</p></div></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Emissão</th><th>Nota fiscal</th><th>Comprador</th><th>Inscrição</th><th>Animais</th><th class="right">Valor</th><th class="right">Opções</th></tr></thead>
+          <tbody>
+            @for (venda of vendas; track venda.id) {
+              <tr>
+                <td>{{ venda.dataEmissao | date:'dd/MM/yyyy' }}</td>
+                <td><strong>{{ venda.numeroNotaFiscal }}</strong></td>
+                <td>{{ venda.compradorNome }}<small>{{ venda.compradorDocumento }}</small></td>
+                <td>{{ venda.inscricao }}</td>
+                <td>{{ venda.animais.length }}<small>{{ venda.animais[0]?.brinco }}</small></td>
+                <td class="right">{{ venda.valorTotal !== null ? (venda.valorTotal | number:'1.2-2') : 'Pendente' }}</td>
+                <td class="right">
+                  <div class="sale-row-actions">
+                    <button type="button" title="Editar venda" [attr.aria-label]="'Editar venda da NF ' + venda.numeroNotaFiscal" (click)="editarVenda(venda)"><span aria-hidden="true">✎</span></button>
+                    <button type="button" title="Movimentações financeiras vinculadas" [attr.aria-label]="'Movimentações financeiras da venda da NF ' + venda.numeroNotaFiscal" (click)="abrirFinanceiroVenda(venda, dialogoFinanceiroVenda)"><span aria-hidden="true">&#x2693;&#xFE0E;</span></button>
+                  </div>
+                </td>
+              </tr>
+            } @empty { <tr><td colspan="7" class="empty">Nenhuma venda registrada.</td></tr> }
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <dialog #dialogoFinanceiroVenda class="users-modal sale-finance-modal" aria-labelledby="financeiro-venda-titulo" (close)="financeiroVenda = null">
+      @if (financeiroVenda; as financeiro) {
+        <header>
+          <div><h2 id="financeiro-venda-titulo">Movimentações financeiras da venda</h2><small>NF {{ financeiro.venda.numeroNotaFiscal }} · {{ financeiro.venda.compradorNome }}</small></div>
+          <button type="button" class="modal-close" aria-label="Fechar" (click)="dialogoFinanceiroVenda.close()">×</button>
+        </header>
+        @if (financeiro.carregando) {
+          <p class="modal-loading" role="status">Carregando lançamentos vinculados…</p>
+        } @else if (financeiro.erro) {
+          <p class="alert error" role="alert">{{ financeiro.erro }}</p>
+        } @else if (financeiro.lancamentos.length) {
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Lançamento</th><th>Tipo</th><th>Vencimento</th><th>Situação</th><th class="right">Valor</th></tr></thead>
+              <tbody>
+                @for (lancamento of financeiro.lancamentos; track lancamento.id) {
+                  <tr>
+                    <td><strong>{{ lancamento.descricao }}</strong><small>{{ lancamento.categoria }}{{ lancamento.subcategoria ? ' · ' + lancamento.subcategoria : '' }}</small></td>
+                    <td>{{ lancamento.tipo === 'ENTRADA' ? 'Receita' : 'Despesa' }}</td>
+                    <td>{{ lancamento.dataVencimento ? (lancamento.dataVencimento | date:'dd/MM/yyyy') : '—' }}</td>
+                    <td>
+                      @if (lancamento.dataEfetivacao) {
+                        {{ lancamento.tipo === 'ENTRADA' ? 'Recebido' : 'Pago' }}<small>{{ lancamento.dataEfetivacao | date:'dd/MM/yyyy' }}</small>
+                      } @else { {{ lancamento.tipo === 'ENTRADA' ? 'A receber' : 'A pagar' }} }
+                    </td>
+                    <td class="right" [class.finance-in]="lancamento.tipo === 'ENTRADA'" [class.finance-out]="lancamento.tipo !== 'ENTRADA'">{{ lancamento.valor | currency:'BRL' }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        } @else {
+          <p class="modal-loading" role="status">Nenhum lançamento financeiro vinculado a esta venda.</p>
+        }
+        <footer><button class="btn secondary" type="button" (click)="dialogoFinanceiroVenda.close()">Fechar</button></footer>
+      }
+    </dialog>
   </section>
 
   <section class="card transfer-card" id="transferencia-pastos" [hidden]="paginaAtiva !== 'transferencia-pastos'">
@@ -394,16 +542,36 @@
     </form>
     } @else {
     <div class="maintenance-list animal-list-only">
-      <div class="list-header"><div class="animal-list-tools"><form class="search" (ngSubmit)="buscarAnimais()"><input name="buscaCadastro" [(ngModel)]="busca" [ngModelOptions]="{standalone: true}" placeholder="Buscar por brinco, nome, fornecedor ou nota fiscal"><label>Data Inicial<input type="date" name="filtroAquisicaoInicio" [(ngModel)]="filtroAquisicaoInicio"></label><label>Data Final<input type="date" name="filtroAquisicaoFim" [(ngModel)]="filtroAquisicaoFim"></label><button class="btn secondary">Buscar</button></form><button class="btn secondary" type="button" (click)="imprimirCadastroAnimais()" [disabled]="carregando || !gruposAnimais.length">Gerar PDF / Imprimir</button><button class="btn primary" type="button" (click)="novoAnimal()">+ Novo Animal</button></div></div>
+      <div class="list-header">
+        <div class="animal-list-tools">
+          <form class="search" (ngSubmit)="buscarAnimais()">
+            <input name="buscaCadastro" [(ngModel)]="busca" [ngModelOptions]="{standalone: true}" placeholder="Buscar por brinco, nome, fornecedor ou nota fiscal">
+            <label>Pasto
+              <select name="filtroPastoCadastro" [(ngModel)]="filtroPastoCadastro">
+                <option [ngValue]="null">Todos os pastos</option>
+                @for (pasto of catalogoPastos; track pasto.id) {
+                  <option [ngValue]="pasto.id">{{ pasto.nome }}</option>
+                }
+              </select>
+            </label>
+            <label>Data Inicial<input type="date" name="filtroAquisicaoInicio" [(ngModel)]="filtroAquisicaoInicio"></label>
+            <label>Data Final<input type="date" name="filtroAquisicaoFim" [(ngModel)]="filtroAquisicaoFim"></label>
+            <button class="btn secondary">Buscar</button>
+          </form>
+          <button class="btn secondary" type="button" (click)="imprimirCadastroAnimais()" [disabled]="carregando || !gruposCadastroAnimais.length">Gerar PDF / Imprimir</button>
+          <button class="btn primary" type="button" (click)="novoAnimal()">+ Novo Animal</button>
+        </div>
+      </div>
       <div class="table-wrap"><table>
         <thead><tr><th>Animal</th><th>Área / pasto</th><th>Espécie / raça</th><th>Data de aquisição</th><th>Nota fiscal</th><th class="right">Quantidade</th><th class="right">Valor</th><th>Status</th><th class="right">Opções</th></tr></thead>
-        <tbody>@for (grupo of gruposAnimais; track grupo.chave) {
+        <tbody>@for (grupo of gruposCadastroAnimais; track grupo.chave) {
           @if (grupo.ehLote) {
             <tr class="batch-row"><td><button class="batch-toggle" type="button" (click)="alternarLote(grupo.chave)" [attr.aria-expanded]="lotesAbertos.has(grupo.chave)" [attr.aria-label]="lotesAbertos.has(grupo.chave) ? 'Fechar lote' : 'Abrir lote'">{{ lotesAbertos.has(grupo.chave) ? '▾' : '▸' }}</button><strong>Lote {{ grupo.prefixo }}</strong></td><td>{{ grupo.animais[0].areaNome }}<small>{{ grupo.animais[0].pastoNome }}</small></td><td>{{ grupo.animais[0].especie }}<small>{{ grupo.animais[0].raca || 'Raça não informada' }}</small></td><td>{{grupo.animais[0].dataCompra?(grupo.animais[0].dataCompra|date:'dd/MM/yyyy'):'—'}}</td><td>{{grupo.animais[0].numeroNotaFiscal||'—'}}</td><td class="right"><strong>{{grupo.animais.length}}</strong></td><td class="right">{{ valorTotalGrupo(grupo.animais) !== null ? (valorTotalGrupo(grupo.animais) | number:'1.2-2') : '—' }}<small>Valor total do lote</small></td><td><span class="badge ativo">Lote</span></td><td></td></tr>
           }
           @if (!grupo.ehLote || lotesAbertos.has(grupo.chave)) {
             @for (animal of grupo.animais; track animal.id) {
-              <tr [class.batch-animal-row]="grupo.ehLote"><td><strong>{{ animal.nome || 'Sem nome' }}</strong><small>Brinco {{ animal.brinco }}</small></td><td>{{ animal.areaNome }}<small>{{ animal.pastoNome }}</small></td><td>{{ animal.especie }}<small>{{ animal.raca || 'Raça não informada' }}</small></td><td>{{animal.dataCompra?(animal.dataCompra|date:'dd/MM/yyyy'):'—'}}</td><td>{{animal.numeroNotaFiscal||'—'}}</td><td class="right">1</td><td class="right">{{ animal.valorCompra !== null && animal.valorCompra !== undefined ? (animal.valorCompra | number:'1.2-2') : '—' }}</td><td><span class="badge" [class]="'badge ' + animal.status.toLowerCase()">{{ statusLabel(animal.status) }}</span></td><td class="right row-actions"><button type="button" (click)="visualizarAnimal(animal)">{{ animalVisualizadoId === animal.id ? 'Ocultar' : 'Visualizar' }}</button><button type="button" (click)="editar(animal)">Alterar</button><button class="danger" type="button" (click)="excluir(animal)">Excluir</button></td></tr>
+              @let idade = idadeMesesAnimal(animal);
+              <tr [class.batch-animal-row]="grupo.ehLote"><td><strong>{{ animal.nome || 'Sem nome' }}</strong><small>Brinco {{ animal.brinco }}</small></td><td>{{ animal.areaNome }}<small>{{ animal.pastoNome }}</small></td><td>{{ animal.especie }}<small>{{ animal.raca || 'Raça não informada' }}</small></td><td>{{animal.dataCompra?(animal.dataCompra|date:'dd/MM/yyyy'):'—'}}<small>{{ animal.sexo === 'F' ? 'Fêmea' : 'Macho' }}</small></td><td>{{animal.numeroNotaFiscal||'—'}}<small>{{ idade === null ? '—' : idade + (idade === 1 ? ' mês' : ' meses') }}</small></td><td class="right">1</td><td class="right">{{ animal.valorCompra !== null && animal.valorCompra !== undefined ? (animal.valorCompra | number:'1.2-2') : '—' }}</td><td><span class="badge" [class]="'badge ' + animal.status.toLowerCase()">{{ statusLabel(animal.status) }}</span></td><td class="right row-actions"><button type="button" (click)="visualizarAnimal(animal)">{{ animalVisualizadoId === animal.id ? 'Ocultar' : 'Visualizar' }}</button><button type="button" (click)="editar(animal)">Alterar</button><button class="danger" type="button" (click)="excluir(animal)">Excluir</button></td></tr>
               @if (animalVisualizadoId === animal.id) { <tr class="animal-details"><td colspan="9"><div><span><small>Sexo</small><strong>{{ animal.sexo === 'F' ? 'Fêmea' : 'Macho' }}</strong></span><span><small>Nascimento</small><strong>{{ animal.dataNascimento ? (animal.dataNascimento | date:'dd/MM/yyyy') : 'Não informado' }}</strong></span><span><small>Idade</small><strong>{{ idadeMesesAnimal(animal) !== null ? idadeMesesAnimal(animal) + ' meses' : 'Não informada' }}</strong></span><span><small>Faixa etária</small><strong>{{ faixaIdadeAnimal(animal) || 'Não informada' }}</strong></span><span><small>Data da compra</small><strong>{{ animal.dataCompra ? (animal.dataCompra | date:'dd/MM/yyyy') : 'Não informada' }}</strong></span><span><small>Valor unitário</small><strong>{{ animal.valorCompra ? (animal.valorCompra | number:'1.2-2') : 'Não informado' }}</strong></span><span><small>Fornecedor</small><strong>{{ animal.fornecedor || 'Não informado' }}</strong></span><span><small>Nota fiscal</small><strong>{{ animal.numeroNotaFiscal || 'Não informada' }}</strong></span><span><small>Peso</small><strong>{{ animal.peso ? (animal.peso | number:'1.0-2') + ' kg' : 'Não informado' }}</strong></span><span><small>Inscrição</small><strong>{{ animal.inscricao }}</strong></span><span class="detail-observation"><small>Observações</small><strong>{{ animal.observacoes || 'Nenhuma observação' }}</strong></span></div></td></tr> }
             }
           }
@@ -414,15 +582,18 @@
   </section>
 
   <section class="card report-card stock-control" id="controle-animais" [hidden]="paginaAtiva !== 'controle-animais'">
-    <div class="list-header report-heading"><div><h2>Controle de animais</h2><p>Quantidade diária de compras, vendas e saldo acumulado do rebanho.</p></div></div>
-    <form class="report-filters" (ngSubmit)="gerarControleAnimais()"><label>Data inicial<input type="date" name="controleInicio" [(ngModel)]="filtroControleInicio" required></label><label>Data final<input type="date" name="controleFim" [(ngModel)]="filtroControleFim" required></label><button class="btn primary" type="submit" [disabled]="carregandoControle">{{carregandoControle?'Gerando...':'Filtrar período'}}</button><p class="filter-help">O saldo anterior considera todas as compras e vendas anteriores à data inicial.</p></form>
+    <div class="list-header report-heading"><div><h2>Controle de animais</h2><p>Entradas, saídas e saldo do rebanho por dia.</p></div></div>
+    <form class="report-filters" (ngSubmit)="gerarControleAnimais()"><label>Data inicial<input type="date" name="controleInicio" [(ngModel)]="filtroControleInicio" required></label><label>Data final<input type="date" name="controleFim" [(ngModel)]="filtroControleFim" required></label><button class="btn primary" type="submit" [disabled]="carregandoControle">{{carregandoControle?'Gerando...':'Filtrar período'}}</button><p class="filter-help">As entradas incluem compras, nascimentos e reativações. As saídas incluem baixas por venda ou morte.</p></form>
     @if(erroControle){<div class="alert error">{{erroControle}}</div>}
-    @if(controleAnimais){<div class="stock-opening"><span>Saldo anterior ao período</span><strong>{{controleAnimais.saldoAnterior}}</strong><small>animal(is)</small></div><div class="table-wrap"><table class="stock-table"><thead><tr><th>Data</th><th class="right">Entradas (compras)</th><th class="right">Saídas (vendas)</th><th class="right">Saldo final do dia</th></tr></thead><tbody>@for(linha of controleAnimais.linhas;track linha.data){<tr><td>{{linha.data|date:'dd/MM/yyyy'}}</td><td class="right stock-in">{{linha.entradas}}</td><td class="right stock-out">{{linha.saidas}}</td><td class="right"><strong>{{linha.saldo}}</strong></td></tr>}@empty{<tr><td colspan="4" class="empty">Nenhuma movimentação no período informado.</td></tr>}</tbody></table></div><div class="stock-detail-action"><button class="btn secondary" type="button" (click)="exibirControleFaixas=!exibirControleFaixas">{{exibirControleFaixas?'Ocultar saldo por sexo e idade':'Ver saldo por sexo e idade'}}</button></div>@if(exibirControleFaixas){<div class="table-wrap"><table class="stock-age-table"><thead><tr><th>Data</th><th>Machos por faixa etária</th><th>Fêmeas por faixa etária</th><th class="right">Saldo final do dia</th></tr></thead><tbody>@for(linha of controleAnimais.linhas;track linha.data){<tr><td>{{linha.data|date:'dd/MM/yyyy'}}</td><td>{{resumoFaixasControle(linha.machos)}}</td><td>{{resumoFaixasControle(linha.femeas)}}</td><td class="right"><strong>{{linha.saldo}}</strong></td></tr>}@empty{<tr><td colspan="4" class="empty">Nenhuma movimentação no período informado.</td></tr>}</tbody></table></div>}}
+    @if(controleAnimais){<div class="stock-opening"><span>Saldo anterior ao período</span><strong>{{controleAnimais.saldoAnterior}}</strong><small>animal(is)</small></div><div class="table-wrap"><table class="stock-table"><thead><tr><th>Data</th><th class="right">Entradas</th><th class="right">Saídas</th><th class="right">Saldo final do dia</th></tr></thead><tbody>@for(linha of controleAnimais.linhas;track linha.data){<tr><td>{{linha.data|date:'dd/MM/yyyy'}}</td><td class="right stock-in">{{linha.entradas}}</td><td class="right stock-out">{{linha.saidas}}</td><td class="right"><strong>{{linha.saldo}}</strong></td></tr>}@empty{<tr><td colspan="4" class="empty">Nenhuma movimentação no período informado.</td></tr>}</tbody></table></div><div class="stock-detail-action"><button class="btn secondary" type="button" (click)="exibirControleFaixas=!exibirControleFaixas">{{exibirControleFaixas?'Ocultar saldo por sexo e idade':'Ver saldo por sexo e idade'}}</button></div>@if(exibirControleFaixas){<div class="table-wrap"><table class="stock-age-table"><thead><tr><th>Data</th><th>Machos por faixa etária</th><th>Fêmeas por faixa etária</th><th class="right">Saldo final do dia</th></tr></thead><tbody>@for(linha of controleAnimais.linhas;track linha.data){<tr><td>{{linha.data|date:'dd/MM/yyyy'}}</td><td>{{resumoFaixasControle(linha.machos)}}</td><td>{{resumoFaixasControle(linha.femeas)}}</td><td class="right"><strong>{{linha.saldo}}</strong></td></tr>}@empty{<tr><td colspan="4" class="empty">Nenhuma movimentação no período informado.</td></tr>}</tbody></table></div>}}
   </section>
 
   @if (paginaAtiva === 'movimentacao-animais') {
     <section class="card report-card" id="movimentacao-animais">
-      <div class="list-header report-heading"><h2>Movimentação anual</h2></div>
+      <div class="list-header report-heading">
+        <h2>Movimentação anual</h2>
+        <button class="btn secondary" type="button" (click)="imprimirMovimentacaoAnimais()" [disabled]="carregandoMovimentacao || !movimentacaoAnimais">Gerar PDF / Imprimir</button>
+      </div>
       <form class="report-filters movimentacao-filtros" (ngSubmit)="consultarMovimentacaoAnimais()">
         <label>Ano
           <input type="number" name="movimentacaoAno" min="1000" max="9999" step="1" required [(ngModel)]="filtroMovimentacaoAno">
@@ -436,7 +607,7 @@
           </select>
         </label>
         <button class="btn primary" type="submit" [disabled]="carregandoMovimentacao">Consultar</button>
-        <p class="filter-help">O saldo é acumulado por inscrição. As transferências entre inscrições contam como saída na origem e entrada no destino.</p>
+        <p class="filter-help">O saldo acumula os lançamentos da seleção. As compras incluem os animais já vendidos. As vendas usam a data de emissão da nota.</p>
       </form>
       @if (carregandoMovimentacao) { <p class="empty" role="status">Consultando movimentações…</p> }
       @if (erroMovimentacao) { <div class="alert error" role="alert">{{ erroMovimentacao }}</div> }
@@ -444,64 +615,56 @@
         <div class="table-wrap">
           <table class="movimentacao-tabela" [attr.aria-label]="'Movimentação de animais em ' + relatorio.ano">
             <thead>
-              <tr><th scope="col">Data</th><th scope="col">Inscrição</th><th scope="col" class="right">Entrada</th><th scope="col" class="right">Saída</th><th scope="col" class="right">Saldo</th></tr>
+              <tr>
+                <th scope="col">Data</th>
+                <th scope="col">Inscrição</th>
+                <th scope="col">Comprador / vendedor</th>
+                <th scope="col">Nota fiscal</th>
+                <th scope="col" class="right">Entrada</th>
+                <th scope="col" class="right">Saída</th>
+                <th scope="col" class="right">Saldo de animais</th>
+              </tr>
             </thead>
-            @if (relatorio.saldosIniciais.length) {
-              <tbody>
-                <tr class="movimentacao-grupo"><th colspan="5" scope="rowgroup">Saldo inicial de {{ relatorio.ano }}</th></tr>
-                @for (linha of relatorio.saldosIniciais; track linha.areaId) {
-                  <tr>
-                    <td>01/01/{{ relatorio.ano }}</td>
-                    <td><strong>{{ linha.inscricao }}</strong>@if (linha.areaNome) { <small>{{ linha.areaNome }}</small> }</td>
-                    <td class="right">—</td><td class="right">—</td><td class="right"><strong>{{ linha.saldo }}</strong></td>
-                  </tr>
-                }
-              </tbody>
-            }
+            <tbody>
+              <tr class="movimentacao-grupo">
+                <td>31/12/{{ relatorio.ano - 1 }}</td>
+                <th scope="row" colspan="5">Saldo anterior</th>
+                <td class="right"><strong>{{ relatorio.saldoInicial }}</strong></td>
+              </tr>
+            </tbody>
             @for (mes of mesesMovimentacao; track mes.nome) {
-              <tbody>
-                <tr class="movimentacao-grupo"><th colspan="5" scope="rowgroup">{{ mes.nome }} de {{ relatorio.ano }}</th></tr>
-                @for (linha of mes.linhas; track linha.data + ':' + linha.areaId) {
-                  <tr>
-                    <td>{{ linha.data | date:'dd/MM/yyyy' }}</td>
-                    <td><strong>{{ linha.inscricao }}</strong>@if (linha.areaNome) { <small>{{ linha.areaNome }}</small> }</td>
-                    <td class="right">{{ linha.entradas }}</td>
-                    <td class="right">{{ linha.saidas }}</td>
-                    <td class="right"><strong>{{ linha.saldo }}</strong></td>
-                  </tr>
-                } @empty {
-                  <tr><td colspan="5" class="movimentacao-sem-dados">Sem movimentação no mês.</td></tr>
-                }
-              </tbody>
+              @if (mes.linhas.length) {
+                <tbody>
+                  <tr class="movimentacao-grupo"><th colspan="7" scope="rowgroup">{{ mes.nome }} de {{ relatorio.ano }}</th></tr>
+                  @for (linha of mes.linhas; track linha) {
+                    <tr>
+                      <td>{{ linha.data | date:'dd/MM/yyyy' }}</td>
+                      <td>
+                        <strong>{{ linha.inscricao }}</strong>
+                        @if (linha.areaNome && linha.areaNome !== linha.inscricao) { <small>{{ linha.areaNome }}</small> }
+                      </td>
+                      <td>{{ linha.nomeParceiro || '—' }}</td>
+                      <td>{{ linha.numeroNotaFiscal ?? linha.descricao }}</td>
+                      <td class="right">{{ linha.entradas }}</td>
+                      <td class="right">{{ linha.saidas }}</td>
+                      <td class="right"><strong>{{ linha.saldo }}</strong></td>
+                    </tr>
+                  }
+                </tbody>
+              }
             }
+            @if (!relatorio.linhas.length) {
+              <tbody><tr><td colspan="7" class="movimentacao-sem-dados">Sem lançamentos no ano selecionado.</td></tr></tbody>
+            }
+            <tfoot>
+              <tr class="movimentacao-grupo">
+                <th scope="row" colspan="4">Totais do ano</th>
+                <td class="right">{{ relatorio.totais.entradas }}</td>
+                <td class="right">{{ relatorio.totais.saidas }}</td>
+                <td class="right"><strong>{{ relatorio.totais.saldo }}</strong></td>
+              </tr>
+            </tfoot>
           </table>
-        </div>
-        <div class="report-section">
-          <h3 id="resumo-movimentacao-titulo">Resumo por inscrição em {{ relatorio.ano }}</h3>
-          <div class="table-wrap">
-            <table class="movimentacao-tabela" aria-labelledby="resumo-movimentacao-titulo">
-              <thead>
-                <tr>
-                  <th scope="col">Inscrição</th>
-                  <th scope="col" class="right">Total de entradas</th>
-                  <th scope="col" class="right">Total de saídas</th>
-                  <th scope="col" class="right">Saldo final</th>
-                </tr>
-              </thead>
-              <tbody>
-                @for (linha of resumoMovimentacao; track linha.areaId) {
-                  <tr>
-                    <td><strong>{{ linha.inscricao }}</strong>@if (linha.areaNome) { <small>{{ linha.areaNome }}</small> }</td>
-                    <td class="right">{{ linha.entradas }}</td>
-                    <td class="right">{{ linha.saidas }}</td>
-                    <td class="right"><strong>{{ linha.saldo }}</strong></td>
-                  </tr>
-                } @empty {
-                  <tr><td colspan="4" class="movimentacao-sem-dados">Nenhuma inscrição para resumir.</td></tr>
-                }
-              </tbody>
-            </table>
-          </div>
         </div>
       }
     </section>
@@ -538,14 +701,15 @@
 
   <section class="card report-card" id="relatorio-pastos" [hidden]="paginaAtiva !== 'relatorio-pastos'">
     <div class="list-header report-heading"><div><h2>Estoque de Gado por Pasto</h2><p>Consolidado por pasto e histórico de movimentações</p></div></div>
-    <form class="report-filters" (ngSubmit)="gerarRelatorios()">
+    <form class="report-filters" (ngSubmit)="gerarRelatorioPastos()">
       <label>Área / inscrição<select name="areaRelatorio" [(ngModel)]="filtroRelatorio.areaId"><option [ngValue]="null">Todas as inscrições</option>@for (area of areas; track area.id) { <option [ngValue]="area.id">{{ area.nome }} — {{ area.inscricao }}</option> }</select></label>
       <label>Data inicial<input type="date" name="dataInicio" [(ngModel)]="filtroRelatorio.dataInicio"></label>
       <label>Data final<input type="date" name="dataFim" [(ngModel)]="filtroRelatorio.dataFim"></label>
-      <button class="btn primary" type="submit">Gerar relatório</button>
-      <p class="filter-help">Sem filtros, o relatório consolida automaticamente todas as áreas e inscrições.</p>
+      <button class="btn primary" type="submit" [disabled]="gerandoPdfPastos">{{ gerandoPdfPastos ? 'Gerando…' : 'Gerar relatório' }}</button>
+      <p class="filter-help">O saldo considera os animais ativos na data da emissão. As datas filtram o histórico de movimentações.</p>
+      @if (erroRelatorioPastos) { <p class="alert error" role="alert">{{ erroRelatorioPastos }}</p> }
     </form>
-    <div class="report-total"><span>Total na seleção</span><strong>{{ totalConsolidado }}</strong><small>animal(is)</small></div>
+    <div class="report-total"><span>Saldo final</span><strong>{{ totalConsolidado }}</strong><small>animal(is)</small></div>
     <div class="report-section"><h3>Consolidado por pasto</h3><div class="table-wrap"><table>
       <thead><tr><th>Pasto</th><th>Fêmeas por idade</th><th>Machos por idade</th><th class="right">Total</th><th class="right">Animais</th></tr></thead>
       <tbody>@for (pasto of consolidadoPorPasto; track pasto.pastoId) {
@@ -568,6 +732,7 @@
       <tbody>@for (item of historico; track item.id) { <tr><td>{{ item.movimentadoEm | date:'dd/MM/yyyy HH:mm' }}</td><td><strong>{{ item.animalNome || 'Sem nome' }}</strong><small>Brinco {{ item.brinco }}</small></td><td class="right">{{ item.valorCompra !== null && item.valorCompra !== undefined ? (item.valorCompra | number:'1.2-2') : '—' }}</td><td>{{ item.pastoOrigem || '—' }}<small>{{ item.inscricaoOrigem || '' }}</small></td><td>{{ item.pastoDestino || '—' }}<small>{{ item.inscricaoDestino || '' }}</small></td><td>{{ item.observacao }}</td></tr> } @empty { <tr><td colspan="6" class="empty">Nenhuma movimentação encontrada no período.</td></tr> }</tbody>
     </table></div></div>
     }
+    <div class="report-total"><span>{{ resumoCustoEstoquePasto(filtroRelatorio.areaId) }}</span></div>
   </section>
 
   <section class="finance-page" id="financeiro" [hidden]="paginaAtiva !== 'financeiro-contas' && paginaAtiva !== 'financeiro-lancamentos' && paginaAtiva !== 'financeiro-investimentos' && paginaAtiva !== 'financeiro-fluxo' && paginaAtiva !== 'financeiro-extrato' && paginaAtiva !== 'financeiro-dre' && paginaAtiva !== 'financeiro-demonstrativo-vendas' && paginaAtiva !== 'financeiro-resultado-inscricao' && paginaAtiva !== 'financeiro-trava'">
@@ -591,21 +756,59 @@
       <section class="card form-card" id="formulario-lancamento"><div class="section-title"><h2>Lançamento financeiro</h2><p>Área obrigatória para receitas; opcional para despesas.</p></div><form [formGroup]="formularioLancamento" (ngSubmit)="salvarLancamento()"><div class="form-grid finance-grid">
         <label>Conta bancária *<select formControlName="contaBancariaId"><option [ngValue]="null">Selecione</option>@for(conta of contasBancarias;track conta.id){<option [ngValue]="conta.id">{{conta.nome}}</option>}</select></label>
         <label>Tipo *<select formControlName="tipo" (change)="tipoLancamentoAlterado()"><option value="SAIDA">Despesa</option><option value="ENTRADA">Receita</option><option value="COMPRA_GADO">Compra de gado</option></select></label>
-        <label>Categoria *<select formControlName="categoria" (change)="formularioLancamento.controls.subcategoria.setValue('')"><option value="">Selecione</option>@for(categoria of categoriasLancamento;track categoria.id){<option [value]="categoria.nome">{{categoria.nome}}</option>}</select><small>{{formularioLancamento.controls.tipo.value==='ENTRADA'?'Categorias marcadas como receita.':'Categorias marcadas como despesa.'}}</small></label>
-        <label>Subcategoria *<select formControlName="subcategoria"><option value="">Selecione a subcategoria</option>@for(subcategoria of subcategoriasLancamento;track subcategoria.id){<option [value]="subcategoria.nome">{{subcategoria.nome}}</option>}</select><small>As opções pertencem à categoria selecionada.</small></label>
+        <label>Categoria *
+          <select formControlName="categoria" [attr.aria-invalid]="tentouSalvarLancamento && !categoriaLancamentoSelecionada" (change)="formularioLancamento.controls.subcategoria.setValue('')">
+            <option value="">Selecione</option>
+            @for (categoria of categoriasLancamento; track categoria.id) { <option [value]="categoria.nome">{{categoria.nome}}</option> }
+          </select>
+          @if (!categoriasLancamento.length) {
+            <small>Nenhuma categoria disponível para este tipo. Use “Nova categoria” para cadastrar uma.</small>
+          } @else if (editandoLancamentoId && !categoriaLancamentoSelecionada) {
+            <small>Selecione uma categoria válida para este lançamento.</small>
+          }
+        </label>
+        <label>Subcategoria *
+          <select formControlName="subcategoria" [attr.aria-invalid]="tentouSalvarLancamento && !subcategoriaLancamentoValida">
+            <option value="">Selecione a subcategoria</option>
+            @for (subcategoria of subcategoriasLancamento; track subcategoria.id) { <option [value]="subcategoria.nome">{{subcategoria.nome}}</option> }
+          </select>
+          @if (categoriaLancamentoSelecionada && !subcategoriasLancamento.length) {
+            <small>Use “Editar categoria / subcategoria” para adicionar uma opção a esta categoria.</small>
+          }
+        </label>
         <label>{{formularioLancamento.controls.tipo.value==='ENTRADA'?'Cliente':'Fornecedor'}} *<select formControlName="fornecedorClienteId"><option [ngValue]="null">Selecione</option>@for(item of fornecedoresClientesLancamento;track item.id){<option [ngValue]="item.id">{{item.nome}}</option>}</select><small>{{fornecedoresClientesLancamento.length}} cadastro(s) disponível(is).</small></label>@if(formularioLancamento.controls.tipo.value!=='COMPRA_GADO'){<label>Descrição * @if(formularioLancamento.controls.tipo.value==='ENTRADA'){<input formControlName="descricao" list="descricoes-receita" placeholder="Selecione ou digite"><datalist id="descricoes-receita"><option value="Venda de animais"></datalist>}@else{<input formControlName="descricao">}</label>}<label>{{formularioLancamento.controls.tipo.value==='COMPRA_GADO'?'Valor total da compra *':'Valor *'}}<input type="number" min=".01" step=".01" formControlName="valor"></label>
-        <label>Data de emissão *<input type="date" formControlName="dataLancamento"></label>
+        <label>Data de emissão *<input id="emissao-lancamento" type="date" formControlName="dataLancamento"></label>
         <label><span class="copy-date-title" role="button" tabindex="0" title="Copiar a data de emissão" (click)="copiarEmissaoParaVencimento()" (keydown.enter)="copiarEmissaoParaVencimento()" (keydown.space)="$event.preventDefault(); copiarEmissaoParaVencimento()">Data de vencimento *</span><input type="date" formControlName="dataVencimento"></label>
         <label><span class="copy-date-title" role="button" tabindex="0" title="Copiar a data de vencimento" (click)="copiarVencimentoParaEfetivacao()" (keydown.enter)="copiarVencimentoParaEfetivacao()" (keydown.space)="$event.preventDefault(); copiarVencimentoParaEfetivacao()">{{ formularioLancamento.controls.tipo.value === 'ENTRADA' ? 'Data do recebimento' : 'Data do pagamento' }}</span><input id="data-efetivacao-lancamento" type="date" formControlName="dataEfetivacao"><small>Preencha somente quando ocorrer.</small></label>
         <label>Pasto<select formControlName="pastoId" [disabled]="!formularioLancamento.controls.areaId.value"><option [ngValue]="null">Custo geral da área</option>@for(pasto of pastosAreaLancamento;track pasto.id){<option [ngValue]="pasto.id">{{pasto.nome}} — {{pasto.totalAnimais}} animal(is)</option>}</select><small>@if(formularioLancamento.controls.areaId.value){ {{pastosAreaLancamento.length}} pasto(s) nesta área. }@else{ Selecione uma área primeiro. }</small></label>
         <label>Área {{formularioLancamento.controls.tipo.value==='ENTRADA'?'*':'(opcional)'}}<select formControlName="areaId" (change)="formularioLancamento.controls.pastoId.setValue(null)"><option [ngValue]="null">Sem vínculo com área</option>@for(area of areas;track area.id){<option [ngValue]="area.id">{{area.nome}} — {{area.inscricao}}</option>}</select></label>
         @if(!editandoLancamentoId&&formularioLancamento.controls.tipo.value==='SAIDA'){<label class="recurrence-toggle"><span><input type="checkbox" formControlName="recorrente"> Programar esta despesa por vários meses</span><small>Repete o valor mensalmente, no mesmo dia de vencimento, deixando os próximos pagamentos em aberto.</small></label>@if(formularioLancamento.controls.recorrente.value){<label>Quantidade de meses *<input type="number" min="1" max="120" formControlName="quantidadeParcelas"><small>Inclui o mês do primeiro vencimento.</small></label>}}
-      </div><div class="actions finance-form-actions"><div class="category-manager-actions"><button class="btn secondary" type="button" (click)="abrirModalCategoriaDespesa('CRIAR')">Nova categoria</button><button class="btn secondary" type="button" (click)="abrirModalCategoriaDespesa('EDITAR')">Editar categoria / subcategoria</button><button class="btn secondary" type="button" (click)="abrirModalFornecedorCliente()">+ Novo fornecedor/cliente</button></div><div class="launch-form-actions"><button class="btn secondary" type="button" (click)="cancelarEdicaoLancamento()">Cancelar</button><button class="btn primary">{{editandoLancamentoId?'Salvar alterações':'Salvar lançamento'}}</button></div></div></form></section>
+      </div>
+      @if (vinculoGadoFormulario; as vinculo) {
+        <p class="vinculo-gado-formulario" role="status">
+          <strong>{{ vinculo.tipo === 'COMPRA' ? 'Compra vinculada' : 'Venda vinculada' }}</strong> · {{ vinculo.descricao }}
+          @if (vinculo.dataEmissao !== formularioLancamento.controls.dataLancamento.value) {
+            <small>A data de emissão mudou. Atualize ou remova o vínculo.</small>
+          } @else if (formularioLancamento.controls.recorrente.value && (formularioLancamento.controls.quantidadeParcelas.value ?? 1) > 1) {
+            <small>O vínculo será aplicado à primeira ocorrência da despesa.</small>
+          }
+        </p>
+      }
+      <div class="actions finance-form-actions">
+        <div class="category-manager-actions"><button class="btn secondary" type="button" (click)="abrirModalCategoriaDespesa('CRIAR')">Nova categoria</button><button class="btn secondary" type="button" (click)="abrirModalCategoriaDespesa('EDITAR')">Editar categoria / subcategoria</button><button class="btn secondary" type="button" (click)="abrirModalFornecedorCliente()">+ Novo fornecedor/cliente</button></div>
+        <div class="launch-form-actions">
+          @if (formularioLancamento.controls.tipo.value === 'SAIDA') {
+            <button class="btn secondary" type="button" (click)="abrirVinculoGadoFormulario(dialogoVinculoGado)">{{ vinculoGadoFormulario ? 'Editar vínculo' : 'Vincular' }}</button>
+          }
+          <button class="btn secondary" type="button" (click)="cancelarEdicaoLancamento()">Cancelar</button>
+          <button class="btn primary">{{editandoLancamentoId?'Salvar alterações':'Salvar lançamento'}}</button>
+        </div>
+      </div></form></section>
     </div>
     @if (!exibindoFormularioLancamento) {
     <div class="movement-advanced-filters"><label>Descrição<input [(ngModel)]="filtroMovimento.texto" (ngModelChange)="aplicarFiltroMovimentos()" placeholder="Buscar descrição"></label><label>Fornecedor / cliente<input [(ngModel)]="filtroMovimento.fornecedor" (ngModelChange)="aplicarFiltroMovimentos()" placeholder="Buscar nome"></label><label>Tipo<select [(ngModel)]="filtroMovimento.tipo" (ngModelChange)="aplicarFiltroMovimentos()"><option value="TODOS">Todos</option><option value="SAIDA">Despesa</option><option value="ENTRADA">Receita</option><option value="COMPRA_GADO">Compra de gado</option></select></label><label>Categoria<select [(ngModel)]="filtroMovimento.categoria" (ngModelChange)="aplicarFiltroMovimentos()"><option value="">Todas</option>@for(categoria of categoriasFiltroMovimentos;track categoria){<option [value]="categoria">{{categoria}}</option>}</select></label><label>Vencimento inicial<input type="date" [(ngModel)]="filtroMovimento.dataInicio" (ngModelChange)="aplicarFiltroMovimentos()"></label><label>Vencimento final<input type="date" [(ngModel)]="filtroMovimento.dataFim" (ngModelChange)="aplicarFiltroMovimentos()"></label><label>Valor mínimo<input type="number" min="0" [(ngModel)]="filtroMovimento.valorMinimo" (ngModelChange)="aplicarFiltroMovimentos()"></label><label>Valor máximo<input type="number" min="0" [(ngModel)]="filtroMovimento.valorMaximo" (ngModelChange)="aplicarFiltroMovimentos()"></label><button class="btn secondary" type="button" (click)="limparFiltrosMovimentos()">Limpar filtros</button></div>
     <div class="movement-status-filter" role="group" aria-label="Filtrar situação dos movimentos"><button class="new-launch-button" type="button" (click)="novoLancamento()">Novo Lançamento</button><button type="button" [class.active]="filtroSituacaoMovimentos==='TODOS'" (click)="filtrarMovimentos('TODOS')"><span aria-hidden="true">☷</span> Todos</button><button type="button" [class.active]="filtroSituacaoMovimentos==='PAGOS'" (click)="filtrarMovimentos('PAGOS')"><span aria-hidden="true">✓</span> Pagos</button><button type="button" [class.active]="filtroSituacaoMovimentos==='A_PAGAR'" (click)="filtrarMovimentos('A_PAGAR')"><span aria-hidden="true">◷</span> A pagar</button><button class="print-movements-button" type="button" (click)="imprimirMovimentacoesFinanceiras()"><span aria-hidden="true">▣</span> Gerar PDF / Imprimir</button></div>
-    <section class="card list-card finance-history"><div class="list-header"><div><h2>Movimentações financeiras</h2></div></div><div class="table-wrap"><table><thead><tr><th>Fornecedor / cliente</th><th>Descrição</th><th>Categoria</th><th class="payment-date">Vencimento</th><th class="payment-date">Pagamento</th><th class="right">Valor</th><th class="right">Opções</th></tr></thead><tbody>@for(l of lancamentosFinanceiros;track l.id){<tr><td>{{l.fornecedorCliente||'—'}}</td><td><strong>{{l.descricao}}</strong></td><td>{{l.categoria}}</td><td class="payment-date"><strong>{{l.dataVencimento|date:'dd/MM/yyyy'}}</strong></td><td class="payment-date"><strong>@if(l.dataEfetivacao){ {{l.dataEfetivacao|date:'dd/MM/yyyy'}} }</strong></td><td class="right" [class.finance-out]="l.tipo!=='ENTRADA'" [class.finance-in]="l.tipo==='ENTRADA'">{{l.tipo==='ENTRADA'?'+':'-'}} {{l.valor|number:'1.2-2'}}</td><td class="right row-actions"><button type="button" (click)="visualizarLancamento(l)">{{lancamentoVisualizadoId===l.id?'Ocultar':'Visualizar'}}</button><button type="button" (click)="editarLancamento(l)">Editar</button><button class="danger" type="button" (click)="excluirLancamento(l)">Excluir</button></td></tr>@if(lancamentoVisualizadoId===l.id){<tr class="animal-details"><td colspan="7"><div><span><small>Tipo</small><strong>{{l.tipo==='ENTRADA'?'Receita':l.tipo==='COMPRA_GADO'?'Compra de gado':'Despesa'}}</strong></span><span><small>Categoria</small><strong>{{l.categoria}}</strong></span><span><small>Subcategoria</small><strong>{{l.subcategoria||'Não informada'}}</strong></span><span><small>Fornecedor / cliente</small><strong>{{l.fornecedorCliente}}</strong></span><span><small>Data de emissão</small><strong>{{l.dataLancamento|date:'dd/MM/yyyy'}}</strong></span><span><small>Data de vencimento</small><strong>{{l.dataVencimento|date:'dd/MM/yyyy'}}</strong></span><span><small>Data de pagamento/recebimento</small><strong>{{l.dataEfetivacao?(l.dataEfetivacao|date:'dd/MM/yyyy'):'Em aberto'}}</strong></span><span><small>Animal</small><strong>{{l.brinco||'Sem vínculo'}}</strong></span><span><small>Área</small><strong>{{l.areaNome||'Sem vínculo'}}</strong></span><span><small>Pasto</small><strong>{{l.pastoNome||'Sem vínculo'}}</strong></span></div></td></tr>}}@empty{<tr><td colspan="7" class="empty">Nenhum lançamento financeiro.</td></tr>}</tbody><tfoot><tr class="movement-list-total"><td colspan="3"><strong>Total da listagem do período</strong></td><td colspan="2"><strong>{{lancamentosFinanceiros.length}} registro(s)</strong></td><td class="right" [class.finance-in]="totalMovimentosFinanceiros>=0" [class.finance-out]="totalMovimentosFinanceiros<0"><strong>{{totalMovimentosFinanceiros|number:'1.2-2'}}</strong></td><td></td></tr></tfoot></table></div></section>
+    <section class="card list-card finance-history"><div class="list-header"><div><h2>Movimentações financeiras</h2></div></div><div class="table-wrap"><table><thead><tr><th>Fornecedor / cliente</th><th>Descrição</th><th>Categoria</th><th class="payment-date">Vencimento</th><th class="payment-date">Pagamento</th><th class="right">Valor</th><th class="right">Opções</th></tr></thead><tbody>@for(l of lancamentosFinanceiros;track l.id){<tr><td>{{l.fornecedorCliente||'—'}}</td><td><strong>{{l.descricao}}</strong>@if(l.descricaoVinculoGado){<small>{{l.tipoVinculoGado === "COMPRA" ? "Compra" : "Venda"}} · {{l.descricaoVinculoGado}}</small>}</td><td>{{l.categoria}}</td><td class="payment-date"><strong>{{l.dataVencimento|date:'dd/MM/yyyy'}}</strong></td><td class="payment-date"><strong>@if(l.dataEfetivacao){ {{l.dataEfetivacao|date:'dd/MM/yyyy'}} }</strong></td><td class="right" [class.finance-out]="l.tipo!=='ENTRADA'" [class.finance-in]="l.tipo==='ENTRADA'">{{l.tipo==='ENTRADA'?'+':'-'}} {{l.valor|number:'1.2-2'}}</td><td class="right row-actions"><button type="button" (click)="visualizarLancamento(l)">{{lancamentoVisualizadoId===l.id?'Ocultar':'Visualizar'}}</button><button type="button" (click)="editarLancamento(l)">Editar</button><button class="danger" type="button" (click)="excluirLancamento(l)">Excluir</button></td></tr>@if(lancamentoVisualizadoId===l.id){<tr class="animal-details"><td colspan="7"><div><span><small>Tipo</small><strong>{{l.tipo==='ENTRADA'?'Receita':l.tipo==='COMPRA_GADO'?'Compra de gado':'Despesa'}}</strong></span><span><small>Categoria</small><strong>{{l.categoria}}</strong></span><span><small>Subcategoria</small><strong>{{l.subcategoria||'Não informada'}}</strong></span><span><small>Fornecedor / cliente</small><strong>{{l.fornecedorCliente}}</strong></span><span><small>Data de emissão</small><strong>{{l.dataLancamento|date:'dd/MM/yyyy'}}</strong></span><span><small>Data de vencimento</small><strong>{{l.dataVencimento|date:'dd/MM/yyyy'}}</strong></span><span><small>Data de pagamento/recebimento</small><strong>{{l.dataEfetivacao?(l.dataEfetivacao|date:'dd/MM/yyyy'):'Em aberto'}}</strong></span><span><small>Animal</small><strong>{{l.brinco||'Sem vínculo'}}</strong></span><span><small>Área</small><strong>{{l.areaNome||'Sem vínculo'}}</strong></span><span><small>Pasto</small><strong>{{l.pastoNome||'Sem vínculo'}}</strong></span></div></td></tr>}}@empty{<tr><td colspan="7" class="empty">Nenhum lançamento financeiro.</td></tr>}</tbody><tfoot><tr class="movement-list-total"><td colspan="3"><strong>Total da listagem do período</strong></td><td colspan="2"><strong>{{lancamentosFinanceiros.length}} registro(s)</strong></td><td class="right" [class.finance-in]="totalMovimentosFinanceiros>=0" [class.finance-out]="totalMovimentosFinanceiros<0"><strong>{{totalMovimentosFinanceiros|number:'1.2-2'}}</strong></td><td></td></tr></tfoot></table></div></section>
     }
     </div>
     <section class="card list-card finance-investments" [hidden]="paginaAtiva !== 'financeiro-investimentos'"><div class="list-header"><div><h2>Investimentos por área e pasto</h2><p>Investimentos consolidados e animais por localização</p></div><div class="investment-total"><small>Investimento total</small><strong>{{totalInvestimentos|number:'1.2-2'}}</strong></div></div><div class="table-wrap"><table><thead><tr><th>Inscrição</th><th>Área</th><th>Pasto</th><th class="right">Investimento</th><th class="right">Análise</th></tr></thead><tbody>@for(custo of custosLocalizacao;track custo.areaId+'-'+custo.pastoId){
@@ -639,10 +842,18 @@
     </section>
     <section class="card dre-report" id="financeiro-dre" [hidden]="paginaAtiva !== 'financeiro-dre'">
       <div class="list-header"><div><h2>Demonstração do Resultado do Exercício</h2><p>Receitas e despesas reconhecidas pelo critério de data selecionado</p></div></div>
-      <form class="dre-filters" (ngSubmit)="gerarDre()"><label>Mês analisado *<input type="month" name="mesDre" [(ngModel)]="filtroDreMes"></label><label>Data considerada *<select name="criterioDataDre" [(ngModel)]="criterioDataDre" (ngModelChange)="dre=null; dreAnalise=null"><option value="LANCAMENTO">Data de lançamento</option><option value="VENCIMENTO">Data de vencimento</option><option value="PAGAMENTO">Data de pagamento/recebimento</option></select></label><button class="btn primary" type="submit" [disabled]="carregandoDre">{{carregandoDre?'Gerando...':'Gerar DRE mensal'}}</button><button class="btn secondary" type="button" [disabled]="carregandoDreAnalise" (click)="gerarDreAnalise()">{{carregandoDreAnalise?'Analisando...':'DRE análise Vert. / Horiz.'}}</button></form>
+      <form class="dre-filters" (ngSubmit)="gerarDre()"><label>Mês analisado *<input type="month" name="mesDre" [(ngModel)]="filtroDreMes"></label><label>Data considerada *<select name="criterioDataDre" [(ngModel)]="criterioDataDre" (ngModelChange)="dre=null; dreAnalise=null"><option value="PAGAMENTO">Data de pagamento</option><option value="VENCIMENTO">Data de vencimento</option></select></label><button class="btn primary" type="submit" [disabled]="carregandoDre">{{carregandoDre?'Gerando...':'Gerar DRE mensal'}}</button><button class="btn secondary" type="button" [disabled]="carregandoDreAnalise" (click)="gerarDreAnalise()">{{carregandoDreAnalise?'Analisando...':'DRE análise Vert. / Horiz.'}}</button></form>
       @if(dre){
         <div class="dre-summary"><article><span>Receita total</span><strong>{{dre.totalReceitas|number:'1.2-2'}}</strong></article><article><span>Despesas totais</span><strong>{{dre.totalDespesas|number:'1.2-2'}}</strong></article><article [class.negative-result]="dre.resultado<0"><span>Resultado líquido</span><strong>{{dre.resultado|number:'1.2-2'}}</strong></article></div>
-        <div class="dre-body"><section><h3>Receitas</h3>@for(item of dre.receitas;track item.categoria){<div class="dre-line"><span>{{item.categoria}}</span><strong class="finance-in">{{item.valor|number:'1.2-2'}}</strong></div>}@empty{<p class="empty">Nenhuma receita no período.</p>}<div class="dre-total"><span>Total das receitas</span><strong>{{dre.totalReceitas|number:'1.2-2'}}</strong></div></section><section><h3>Despesas</h3>@for(item of dre.despesas;track item.categoria){<div class="dre-line"><span>{{item.categoria}}</span><strong class="finance-out">{{item.valor|number:'1.2-2'}}</strong></div>}@empty{<p class="empty">Nenhuma despesa no período.</p>}<div class="dre-total"><span>Total das despesas</span><strong>{{dre.totalDespesas|number:'1.2-2'}}</strong></div></section></div>
+        <div class="dre-body"><section><h3>Receitas</h3>@for(item of dre.receitas;track item.categoria){<div class="dre-line"><span>{{item.categoria}}</span><strong class="finance-in">{{item.valor|number:'1.2-2'}}</strong></div>
+          @for(detalhe of item.detalhes;track detalhe.nome){
+            <div class="dre-line dre-detail"><span>{{detalhe.nome}}</span><strong>{{detalhe.valor|number:'1.2-2'}}</strong></div>
+          }
+        }@empty{<p class="empty">Nenhuma receita no período.</p>}<div class="dre-total"><span>Total das receitas</span><strong>{{dre.totalReceitas|number:'1.2-2'}}</strong></div></section><section><h3>Despesas</h3>@for(item of dre.despesas;track item.categoria){<div class="dre-line"><span>{{item.categoria}}</span><strong class="finance-out">{{item.valor|number:'1.2-2'}}</strong></div>
+          @for(detalhe of item.detalhes;track detalhe.nome){
+            <div class="dre-line dre-detail"><span>{{detalhe.nome}}</span><strong>{{detalhe.valor|number:'1.2-2'}}</strong></div>
+          }
+        }@empty{<p class="empty">Nenhuma despesa no período.</p>}<div class="dre-total"><span>Total das despesas</span><strong>{{dre.totalDespesas|number:'1.2-2'}}</strong></div></section></div>
         <div class="dre-result" [class.negative-result]="dre.resultado<0"><span>Resultado líquido do período</span><strong>{{dre.resultado|number:'1.2-2'}}</strong></div>
       }
       @if(dreAnalise){
@@ -754,7 +965,46 @@
     </dialog>
   </section>
   }
+  <dialog #dialogoVinculoGado class="users-modal vinculo-gado-modal" aria-labelledby="vinculo-gado-titulo"
+    (close)="selecaoVinculoGado = null">
+    @if (selecaoVinculoGado; as selecao) {
+      <header>
+        <div><h2 id="vinculo-gado-titulo">Vincular despesa ao gado</h2><small>{{ selecao.descricao }}</small></div>
+        <button type="button" class="modal-close" aria-label="Fechar" (click)="dialogoVinculoGado.close()">×</button>
+      </header>
+      <div class="vinculo-gado-body">
+        <p>Data de emissão da despesa <strong>{{ selecao.dataEmissao | date:"dd/MM/yyyy" }}</strong></p>
+        @if (selecao.atual; as atual) {
+          <p>Vínculo atual <strong>{{ atual.tipo === 'COMPRA' ? 'Compra' : 'Venda' }} · {{ atual.descricao }}</strong></p>
+        }
+        @if (selecao.erro) { <div class="alert error" role="alert">{{ selecao.erro }}</div> }
+        @if (selecao.carregando) {
+          <p role="status">Buscando compras e vendas da data de emissão…</p>
+        } @else if (selecao.movimentos.length) {
+          <label>Compra ou venda de gado
+            <select [(ngModel)]="selecao.selecionado">
+              <option [ngValue]="null">Selecione o movimento</option>
+              @for (movimento of selecao.movimentos; track movimento.tipo + "-" + movimento.id) {
+                <option [ngValue]="movimento">{{ movimento.tipo === 'COMPRA' ? 'Entrada (compra)' : 'Saída (venda)' }} #{{ movimento.id }} · {{ movimento.notaFiscal ? 'NF ' + movimento.notaFiscal : (movimento.referencia || 'Sem nota') }} · {{ movimento.parceiro || 'Parceiro não informado' }}{{ movimento.inscricao ? ' · Inscrição ' + movimento.inscricao : '' }} · {{ movimento.quantidade }} {{ movimento.quantidade === 1 ? 'animal' : 'animais' }}{{ movimento.status === 'RASCUNHO' ? ' · Venda pendente' : '' }}</option>
+              }
+            </select>
+          </label>
+        } @else if (!selecao.erro) {
+          <p role="status">Nenhuma compra ou venda registrada na data de emissão desta despesa.</p>
+        }
+      </div>
+      <footer>
+        @if (selecao.atual) {
+          <button type="button" class="btn secondary" (click)="confirmarVinculoGado(dialogoVinculoGado, true)">Remover vínculo</button>
+        }
+        <button type="button" class="btn primary" [disabled]="!selecao.selecionado" (click)="confirmarVinculoGado(dialogoVinculoGado)">Confirmar vínculo</button>
+      </footer>
+    }
+  </dialog>
   @if(modalCategoriaDespesaAberto){<div class="modal-backdrop" role="presentation" (click)="fecharModalCategoriaDespesa()"><section class="users-modal category-modal" role="dialog" aria-modal="true" aria-labelledby="categoria-despesa-titulo" (click)="$event.stopPropagation()"><header><div><small>Plano financeiro</small><h2 id="categoria-despesa-titulo">{{modoCategoriaDespesa==='CRIAR'?'Nova categoria':'Editar categoria e subcategoria'}}</h2></div><button type="button" class="modal-close" aria-label="Fechar" (click)="fecharModalCategoriaDespesa()">×</button></header><div class="category-modal-body">@if(modoCategoriaDespesa==='EDITAR'){<label>Categoria cadastrada *<select [(ngModel)]="categoriaDespesaSelecionadaId" (ngModelChange)="selecionarCategoriaDespesaParaEditar()"><option [ngValue]="null">Selecione</option>@for(categoria of categoriasDespesa;track categoria.id){<option [ngValue]="categoria.id">{{categoria.nome}}</option>}</select></label><label>Subcategoria cadastrada<select [(ngModel)]="subcategoriaDespesaSelecionadaId" (ngModelChange)="selecionarSubcategoriaDespesaParaEditar()"><option [ngValue]="null">Nova subcategoria</option>@for(subcategoria of subcategoriasCategoriaSelecionada;track subcategoria.id){<option [ngValue]="subcategoria.id">{{subcategoria.nome}}</option>}</select><small>Selecione uma opção para editar ou “Nova subcategoria” para adicionar.</small></label>}<label>Categoria *<input [(ngModel)]="novaCategoriaDespesa" maxlength="60" placeholder="Ex.: Alimentação" [disabled]="modoCategoriaDespesa==='EDITAR'&&!editandoCategoriaDespesaId"></label><label class="partner-flags"><span><input type="checkbox" [(ngModel)]="novaCategoriaReceita" [disabled]="modoCategoriaDespesa==='EDITAR'&&!editandoCategoriaDespesaId"> Receitas</span><small>Exibe esta categoria em lançamentos de entrada.</small></label><label class="partner-flags"><span><input type="checkbox" [(ngModel)]="novaCategoriaDespesaMarcador" [disabled]="modoCategoriaDespesa==='EDITAR'&&!editandoCategoriaDespesaId"> Despesas</span><small>Exibe esta categoria em despesas e compras de gado.</small></label><label>Subcategoria *<input [(ngModel)]="novaSubcategoriaDespesa" maxlength="100" placeholder="Ex.: Sal mineral" [disabled]="modoCategoriaDespesa==='EDITAR'&&!editandoCategoriaDespesaId"></label></div><footer><button class="btn secondary" type="button" (click)="fecharModalCategoriaDespesa()">Cancelar</button><button class="btn primary" type="button" (click)="salvarCategoriaDespesa()">{{modoCategoriaDespesa==='CRIAR'?'Criar categoria':'Salvar alterações'}}</button></footer></section></div>}
-  @if(modalFornecedorClienteAberto){<div class="modal-backdrop" role="presentation" (click)="fecharModalFornecedorCliente()"><section class="users-modal partner-modal" role="dialog" aria-modal="true" aria-labelledby="fornecedor-cliente-titulo" (click)="$event.stopPropagation()"><header><div><small>Cadastro unificado</small><h2 id="fornecedor-cliente-titulo">Fornecedores e clientes</h2></div><button type="button" class="modal-close" aria-label="Fechar" (click)="fecharModalFornecedorCliente()">×</button></header><div class="partner-modal-layout"><section class="partner-list"><div class="partner-list-title"><strong>Cadastros existentes</strong><button class="btn secondary" type="button" (click)="novoFornecedorCliente()">+ Novo</button></div>@for(item of fornecedoresClientes;track item.id){<article [class.partner-selected]="editandoFornecedorClienteId===item.id"><button type="button" (click)="abrirModalFornecedorCliente(item)"><span><strong>{{item.nome}}</strong><small>{{item.documento||'Documento não informado'}}</small></span><span class="partner-badges">@if(item.cliente){<em>Cliente</em>}@if(item.fornecedor){<em>Fornecedor</em>}@if(!item.ativo){<em class="inactive">Inativo</em>}</span></button></article>}@empty{<p class="empty">Nenhum cadastro encontrado.</p>}</section><form [formGroup]="formularioFornecedorCliente" (ngSubmit)="salvarFornecedorCliente()"><div class="partner-form-heading"><strong>{{editandoFornecedorClienteId?'Editar cadastro':'Novo cadastro'}}</strong><small>{{editandoFornecedorClienteId?'Altere os dados e salve.':'Informe os dados do fornecedor ou cliente.'}}</small></div><div class="category-modal-body"><label>Nome / razão social *<input formControlName="nome" maxlength="150"></label><label>CPF / CNPJ<input formControlName="documento" maxlength="30"></label><label>Telefone<input formControlName="telefone" maxlength="30"></label><label>Endereço<input formControlName="endereco" maxlength="255"></label><label class="partner-flags"><span><input type="checkbox" formControlName="cliente"> Cliente</span><small>Será listado nas receitas e vendas.</small></label><label class="partner-flags"><span><input type="checkbox" formControlName="fornecedor"> Fornecedor</span><small>Será listado nas despesas e compras.</small></label>@if(editandoFornecedorClienteId){<label class="partner-flags"><span><input type="checkbox" formControlName="ativo"> Cadastro ativo</span><small>Cadastros inativos não aparecem nos lançamentos.</small></label>}</div><footer><button class="btn secondary" type="button" (click)="fecharModalFornecedorCliente()">Cancelar</button><button class="btn primary" type="submit">{{editandoFornecedorClienteId?'Salvar alterações':'Salvar cadastro'}}</button></footer></form></div></section></div>}
+  @if(modalFornecedorClienteAberto){<div class="modal-backdrop" role="presentation" (click)="fecharModalFornecedorCliente()"><section class="users-modal partner-modal" role="dialog" aria-modal="true" aria-labelledby="fornecedor-cliente-titulo" (click)="$event.stopPropagation()"><header><div><small>Cadastro unificado</small><h2 id="fornecedor-cliente-titulo">Fornecedores e clientes</h2></div><button type="button" [disabled]="salvandoFornecedorCliente" class="modal-close" aria-label="Fechar" (click)="fecharModalFornecedorCliente()">×</button></header><div class="partner-modal-layout"><section class="partner-list"><div class="partner-list-title"><strong>Cadastros existentes</strong><button class="btn secondary" type="button" [disabled]="salvandoFornecedorCliente" (click)="novoFornecedorCliente()">+ Novo</button></div>@for(item of fornecedoresClientes;track item.id){<article [class.partner-selected]="editandoFornecedorClienteId===item.id"><button type="button" [disabled]="salvandoFornecedorCliente" (click)="abrirModalFornecedorCliente(item)"><span><strong>{{item.nome}}</strong><small>{{item.documento||'Documento não informado'}}</small></span><span class="partner-badges">@if(item.cliente){<em>Cliente</em>}@if(item.fornecedor){<em>Fornecedor</em>}@if(!item.ativo){<em class="inactive">Inativo</em>}</span></button></article>}@empty{<p class="empty">Nenhum cadastro encontrado.</p>}</section><form [formGroup]="formularioFornecedorCliente" (ngSubmit)="salvarFornecedorCliente()"><div class="partner-form-heading"><strong>{{editandoFornecedorClienteId?'Editar cadastro':'Novo cadastro'}}</strong><small>{{editandoFornecedorClienteId?'Altere os dados e salve.':'Informe os dados do fornecedor ou cliente.'}}</small></div><div class="category-modal-body"><label>Nome / razão social *<input formControlName="nome" maxlength="150"></label><label>CPF / CNPJ<input formControlName="documento" maxlength="30"></label><label>Telefone<input formControlName="telefone" maxlength="30"></label><label>Endereço<input formControlName="endereco" maxlength="255"></label><label class="partner-flags"><span><input type="checkbox" formControlName="cliente"> Cliente</span><small>Será listado nas receitas e vendas.</small></label><label class="partner-flags"><span><input type="checkbox" formControlName="fornecedor"> Fornecedor</span><small>Será listado nas despesas e compras.</small></label>@if(editandoFornecedorClienteId){<label class="partner-flags"><span><input type="checkbox" formControlName="ativo"> Cadastro ativo</span><small>Cadastros inativos não aparecem nos lançamentos.</small></label>}</div>@if(erroFornecedorCliente){
+          <div class="alert error" role="alert">{{erroFornecedorCliente}}</div>
+        }
+        <footer><button class="btn secondary" type="button" [disabled]="salvandoFornecedorCliente" (click)="fecharModalFornecedorCliente()">Cancelar</button><button class="btn primary" type="submit" [disabled]="salvandoFornecedorCliente">{{salvandoFornecedorCliente ? 'Salvando...' : editandoFornecedorClienteId?'Salvar alterações':'Salvar cadastro'}}</button></footer></form></div></section></div>}
 </main>
 }

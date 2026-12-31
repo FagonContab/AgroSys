@@ -1,3 +1,16 @@
+export interface EstoquePorIdade {
+  femeas: number;
+  machos: number;
+  total: number;
+  faixas: { faixa: string; femeas: number; machos: number; total: number }[];
+}
+
+export interface EstoqueInscricao extends EstoquePorIdade {
+  areaId: number;
+  areaNome: string;
+  inscricao: string;
+}
+
 export interface ConsolidadoPasto {
   pastoId: number; pastoNome: string;
   capacidade: number | null; total: number; femeas: number; machos: number; ativos: number;
@@ -14,24 +27,22 @@ export interface HistoricoPasto {
 export interface AquisicoesVendas { mes: string; aquisicoes: number; vendas: number; }
 export interface ControleAnimais { dataInicio:string; dataFim:string; saldoAnterior:number; linhas:{data:string;entradas:number;saidas:number;saldo:number;machos:Record<string,number>;femeas:Record<string,number>}[]; }
 
-export interface SaldoInscricao {
-  areaId: number | null;
+export interface MovimentacaoAnimaisLinha {
+  data: string;
   inscricao: string;
   areaNome: string;
-  saldo: number;
-}
-
-export interface ResumoMovimentacaoInscricao extends SaldoInscricao {
+  nomeParceiro: string | null;
+  numeroNotaFiscal: string | null;
+  descricao: string;
   entradas: number;
   saidas: number;
-}
-
-export interface MovimentacaoAnimaisLinha extends ResumoMovimentacaoInscricao {
-  data: string;
+  saldo: number;
 }
 
 export interface MovimentacaoAnimais {
   ano: number;
-  saldosIniciais: SaldoInscricao[];
+  areaConsultada: { inscricao: string; areaNome: string } | null;
+  saldoInicial: number;
+  totais: { entradas: number; saidas: number; saldo: number };
   linhas: MovimentacaoAnimaisLinha[];
 }

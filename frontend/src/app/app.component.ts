@@ -3,16 +3,17 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { Component, DestroyRef, HostListener, OnDestroy, OnInit, inject } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
-import { Animal, EdicaoAnimalRelatorio, OrigemAnimal, Sexo, StatusAnimal } from './animal.model';
+import { forkJoin, map, of } from 'rxjs';
+import { Animal, EdicaoAnimalRelatorio, NotaEntradaAnimais, OrigemAnimal, Sexo, StatusAnimal } from './animal.model';
 import { AnimalService } from './animal.service';
 import { AgendaService, EventoAgenda } from './agenda.service';
 import { AgendaCalendarioComponent } from './agenda-calendario.component';
 import { PesagemAnimaisComponent } from './pesagem-animais.component';
 import { Area, Pasto } from './localizacao.model';
 import { LocalizacaoService } from './localizacao.service';
-import { AquisicoesVendas, ConsolidadoPasto, ControleAnimais, HistoricoPasto, MovimentacaoAnimais, MovimentacaoAnimaisLinha, ResumoMovimentacaoInscricao } from './relatorio.model';
+import { AquisicoesVendas, ConsolidadoPasto, ControleAnimais, EstoqueInscricao, EstoquePorIdade, HistoricoPasto, MovimentacaoAnimais, MovimentacaoAnimaisLinha } from './relatorio.model';
 import { RelatorioService } from './relatorio.service';
-import { CategoriaDespesa, ContaBancaria, CriterioDataDre, CustoLocalizacao, DemonstrativoVendas, Dre, DreAnalise, ExtratoBancario, FinanceiroService, FornecedorCliente, Lancamento, ResultadoInscricoes, TituloFinanceiro } from './financeiro.service';
+import { CategoriaDespesa, ContaBancaria, CriterioDataDre, CustoLocalizacao, DemonstrativoVendas, Dre, DreAnalise, ExtratoBancario, FinanceiroService, FornecedorCliente, Lancamento, MovimentoGado, ResultadoInscricoes, TituloFinanceiro } from './financeiro.service';
 import { createWorker, Worker } from 'tesseract.js';
 import * as pdfjsLib from 'pdfjs-dist';
 import { Venda, VendaService } from './venda.service';
@@ -31,6 +32,29 @@ const FAIXAS_IDADE = [
   { limite: Infinity, rotulo: 'Acima de 48 meses' }
 ];
 const IDADE_NAO_INFORMADA = 'Idade não informada';
+const formatoValorRelatorio = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+interface VinculoGadoFormulario extends Pick<MovimentoGado, 'tipo' | 'id'> {
+  descricao: string;
+  dataEmissao: string;
+}
+
+interface FinanceiroVenda {
+  venda: Venda;
+  lancamentos: Lancamento[];
+  carregando: boolean;
+  erro: string;
+}
+
+interface SelecaoVinculoGado {
+  descricao: string;
+  atual: VinculoGadoFormulario | null;
+  dataEmissao: string;
+  movimentos: MovimentoGado[];
+  selecionado: MovimentoGado | null;
+  carregando: boolean;
+  erro: string;
+}
 
 @Component({
   selector: 'app-root',
@@ -40,6 +64,8 @@ const IDADE_NAO_INFORMADA = 'Idade não informada';
   styleUrl: './app.component.css'
 })
 export class AppComponent implements OnInit, OnDestroy {
+  private animaisEstoque: Animal[] = [];
+  private consultaAnimais = 0;
   private readonly destroyRef = inject(DestroyRef);
   private readonly fb = inject(FormBuilder);
   private readonly service = inject(AnimalService);
@@ -72,6 +98,8 @@ export class AppComponent implements OnInit, OnDestroy {
   filtroAquisicaoFim = '';
   filtroAquisicaoInicioAplicado = '';
   filtroAquisicaoFimAplicado = '';
+  filtroPastoCadastro: number | null = null;
+  filtroPastoCadastroAplicado: number | null = null;
   editandoId: number | null = null;
   exibindoFormularioAnimal = false;
   carregando = false;
@@ -105,6 +133,9 @@ export class AppComponent implements OnInit, OnDestroy {
   consolidado: ConsolidadoPasto[] = [];
   historico: HistoricoPasto[] = [];
   filtroRelatorio = { areaId: null as number | null, dataInicio: '', dataFim: '' };
+  gerandoPdfPastos = false;
+  erroRelatorioPastos = '';
+  private consultaPastos = 0;
   relatorioAnimaisVisivel = false;
   animalEdicaoRelatorio: Animal | null = null;
   salvandoAnimalRelatorio = false;
@@ -114,12 +145,16 @@ export class AppComponent implements OnInit, OnDestroy {
   filtroFaixaIdadeAnimaisRelatorio = '';
   filtroInscricaoAnimaisRelatorio: number | null = null;
   readonly opcoesFaixaIdade = [...FAIXAS_IDADE.map(({ rotulo }) => rotulo), IDADE_NAO_INFORMADA];
-  paginaAtiva: 'inicio' | 'agenda' | 'vendas' | 'consulta-saidas' | 'meu-perfil' | 'produtor-usuarios' | 'plataforma-clientes' | 'cadastro-animais' | 'cadastro-lote' | 'cadastro-localizacoes' | 'cadastro-pastos' | 'transferencia-pastos' | 'relatorio-pastos' | 'relatorio-animais' | 'controle-animais' | 'movimentacao-animais' | 'estoque-inscricao' | 'pesagem-animais' | 'financeiro-contas' | 'financeiro-lancamentos' | 'financeiro-investimentos' | 'financeiro-fluxo' | 'financeiro-extrato' | 'financeiro-dre' | 'financeiro-demonstrativo-vendas' | 'financeiro-resultado-inscricao' | 'financeiro-trava' = 'inicio';
+  paginaAtiva: 'inicio' | 'agenda' | 'vendas' | 'consulta-saidas' | 'consulta-entradas' | 'meu-perfil' | 'produtor-usuarios' | 'plataforma-clientes' | 'cadastro-animais' | 'cadastro-lote' | 'cadastro-localizacoes' | 'cadastro-pastos' | 'transferencia-pastos' | 'relatorio-pastos' | 'relatorio-animais' | 'controle-animais' | 'movimentacao-animais' | 'estoque-inscricao' | 'pesagem-animais' | 'financeiro-contas' | 'financeiro-lancamentos' | 'financeiro-investimentos' | 'financeiro-fluxo' | 'financeiro-extrato' | 'financeiro-dre' | 'financeiro-demonstrativo-vendas' | 'financeiro-resultado-inscricao' | 'financeiro-trava' = 'inicio';
   contasBancarias: ContaBancaria[] = [];
   editandoContaId: number | null = null;
   dataTravaFinanceira=''; travaFinanceiraAtual:string|null=null; salvandoTrava=false;
   categoriasDespesa: CategoriaDespesa[] = [];
   fornecedoresClientes:FornecedorCliente[]=[]; modalFornecedorClienteAberto=false; editandoFornecedorClienteId:number|null=null;
+  selecaoVinculoGado: SelecaoVinculoGado | null = null;
+  financeiroVenda: FinanceiroVenda | null = null;
+  private vinculoGadoOriginal: VinculoGadoFormulario | null = null;
+  private vinculoGadoPendente: VinculoGadoFormulario | null | undefined;
   readonly formularioFornecedorCliente=this.fb.nonNullable.group({nome:['',Validators.required],documento:[''],telefone:[''],endereco:[''],cliente:[false],fornecedor:[true],ativo:[true]});
   novaCategoriaDespesa = '';
   novaSubcategoriaDespesa = '';
@@ -174,7 +209,6 @@ export class AppComponent implements OnInit, OnDestroy {
   filtroMovimentacaoAreaId: number | null = null;
   movimentacaoAnimais: MovimentacaoAnimais | null = null;
   mesesMovimentacao: {nome: string; linhas: MovimentacaoAnimaisLinha[]}[] = [];
-  resumoMovimentacao: ResumoMovimentacaoInscricao[] = [];
   carregandoMovimentacao = false;
   erroMovimentacao = '';
   private consultaMovimentacao = 0;
@@ -188,6 +222,12 @@ export class AppComponent implements OnInit, OnDestroy {
   eventosAgenda:EventoAgenda[]=[]; eventoAgendaEditandoId:number|null=null; exibindoFormularioAgenda=false; exibindoCalendarioAgenda=false;
   vendas:Venda[]=[]; editandoVendaId:number|null=null; animaisSelecionadosVenda=new Set<number>(); salvandoVenda=false; erroVenda=''; mensagemVenda='';
   filtroSaidas = { notaFiscal: '', inicio: '', fim: '' };
+  filtroEntradas = { notaFiscal: '', inicio: '', fim: '' };
+  private filtroEntradasAplicado = { ...this.filtroEntradas };
+  private consultaEntradas = 0;
+  notasEntrada: NotaEntradaAnimais[] = [];
+  carregandoEntradas = false;
+  erroEntradas = '';
   private periodoSaidas = { inicio: '', fim: '' };
   erroPeriodoSaidas = '';
   erroCarregarVendas = '';
@@ -204,6 +244,7 @@ export class AppComponent implements OnInit, OnDestroy {
       agenda: 'Agenda e Lembretes',
       vendas: 'Vendas e baixa de animais',
       'consulta-saidas': 'Consulta de saídas',
+      'consulta-entradas': 'Consulta de entradas',
       'meu-perfil':'Meu Perfil',
       'produtor-usuarios':'Usuários do Produtor',
       'plataforma-clientes':'Administração de Clientes',
@@ -237,6 +278,7 @@ export class AppComponent implements OnInit, OnDestroy {
       agenda: 'Organize eventos, procedimentos e atividades importantes.',
       vendas: 'Emita a venda, baixe os brincos e gere os valores a receber.',
       'consulta-saidas': 'Consulte as vendas com animais baixados pela data de emissão da nota.',
+      'consulta-entradas': 'Consulte as compras de animais por número da nota fiscal e data de aquisição.',
       'meu-perfil':'Atualize seus dados pessoais e sua senha de acesso.',
       'produtor-usuarios':'Cadastre as pessoas que podem acessar os dados deste produtor.',
       'plataforma-clientes':'Cadastre e gerencie os clientes da plataforma.',
@@ -248,7 +290,7 @@ export class AppComponent implements OnInit, OnDestroy {
       'relatorio-pastos': 'Consulte o rebanho por inscrição, área e pasto.',
       'relatorio-animais': 'Consulte todos os animais cadastrados no rebanho.',
       'controle-animais': 'Acompanhe diariamente entradas, saídas e o saldo do rebanho.',
-      'movimentacao-animais': 'Consulte as movimentações mensais e o saldo por inscrição.',
+      'movimentacao-animais': 'Confira as entradas, as saídas e o saldo de animais por lançamento.',
       'estoque-inscricao': 'Consulte o gado de cada inscrição por sexo e faixa de idade.',
       'pesagem-animais': 'Registre pesagens e acompanhe a evolução individual ou por lote.',
       'financeiro-lancamentos': 'Registre receitas, despesas e contas bancárias.',
@@ -325,17 +367,37 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private iniciarAplicacaoAutenticada():void{
+    this.filtroPastoCadastro = null;
+    this.filtroPastoCadastroAplicado = null;
+    this.consultaPastos++;
+    this.gerandoPdfPastos = false;
+    this.erroRelatorioPastos = '';
+    this.animaisEstoque = [];
+    this.consultaEntradas++;
+    this.filtroEntradas = { notaFiscal: '', inicio: '', fim: '' };
+    this.filtroEntradasAplicado = { ...this.filtroEntradas };
+    this.notasEntrada = [];
+    this.carregandoEntradas = false;
+    this.erroEntradas = '';
     if (window.location.hash === '#relatorio-animais') {
       this.paginaAtiva = 'relatorio-animais';
       this.filtroStatusAnimaisRelatorio = 'ATIVO';
       this.relatorioAnimaisVisivel = true;
     } else if (window.location.hash === '#transferencia-pastos') {
       this.paginaAtiva = 'transferencia-pastos';
+    } else if (window.location.hash === '#financeiro-lancamentos') {
+      this.paginaAtiva = 'financeiro-lancamentos';
+    } else if (window.location.hash === '#consulta-entradas') {
+      this.paginaAtiva = 'consulta-entradas';
+      this.buscarEntradas();
+    } else if (window.location.hash === '#movimentacao-animais') {
+      this.paginaAtiva = 'movimentacao-animais';
     }
     this.consultaMovimentacao++;
     this.filtroMovimentacaoAno = new Date().getFullYear();
     this.filtroMovimentacaoAreaId = null;
     this.movimentacaoAnimais = null;
+    if (this.paginaAtiva === 'movimentacao-animais') this.consultarMovimentacaoAnimais();
     this.ultimaDataEmissaoLancamento=this.dataLocalHoje();
     this.formularioLancamento.controls.dataLancamento.setValue(this.ultimaDataEmissaoLancamento);
     this.atualizarTudo();
@@ -395,11 +457,28 @@ export class AppComponent implements OnInit, OnDestroy {
         this.vendas = vendas;
         this.carregandoVendas = false;
       },
-      error: () => {
+      error: (erro: HttpErrorResponse) => {
         if (consulta !== this.consultaVendas || produtorId !== this.sessao?.produtor.id) return;
         this.carregandoVendas = false;
-        this.erroCarregarVendas = 'Não foi possível carregar as vendas.';
-        this.erroVenda = `${this.erroCarregarVendas} Execute a migration 013_vendas.sql se necessário.`;
+        this.erroCarregarVendas = erro.status === 401
+          ? 'Sua sessão expirou. Entre novamente para carregar as vendas.'
+          : 'Não foi possível carregar as vendas.';
+      }
+    });
+  }
+
+  abrirFinanceiroVenda(venda: Venda, dialogo: HTMLDialogElement): void {
+    const consulta: FinanceiroVenda = { venda, lancamentos: [], carregando: true, erro: '' };
+    this.financeiroVenda = consulta;
+    dialogo.showModal();
+    this.financeiroService.lancamentos(venda.id).subscribe({
+      next: lancamentos => {
+        consulta.lancamentos = lancamentos;
+        consulta.carregando = false;
+      },
+      error: (erro: HttpErrorResponse) => {
+        consulta.erro = this.mensagemApi(erro, 'Não foi possível carregar os lançamentos vinculados à venda.');
+        consulta.carregando = false;
       }
     });
   }
@@ -415,6 +494,67 @@ export class AppComponent implements OnInit, OnDestroy {
     this.carregarVendas();
   }
 
+  buscarEntradas(): void {
+    const { notaFiscal, inicio, fim } = this.filtroEntradas;
+    if (inicio && fim && inicio > fim) {
+      this.erroEntradas = 'A data inicial deve ser igual ou anterior à data final.';
+      return;
+    }
+
+    const consulta = ++this.consultaEntradas;
+    const produtorId = this.sessao?.produtor.id;
+    this.erroEntradas = '';
+    this.carregandoEntradas = true;
+    this.service.consultarEntradas({ notaFiscal, inicio, fim })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: notas => {
+          if (consulta !== this.consultaEntradas || produtorId !== this.sessao?.produtor.id) return;
+          this.carregandoEntradas = false;
+          this.notasEntrada = notas;
+          this.filtroEntradasAplicado = { notaFiscal, inicio, fim };
+        },
+        error: (erro: HttpErrorResponse) => {
+          if (consulta !== this.consultaEntradas || produtorId !== this.sessao?.produtor.id) return;
+          this.carregandoEntradas = false;
+          this.erroEntradas = this.mensagemApi(erro, 'Não foi possível carregar as notas de entrada.');
+        }
+      });
+  }
+
+  get totalAnimaisEntradas(): number {
+    return this.notasEntrada.reduce((total, nota) => total + nota.quantidade, 0);
+  }
+
+  get totalValorEntradas(): number {
+    const centavos = this.notasEntrada.reduce(
+      (total, nota) => total + Math.round((nota.valorRegistrado ?? 0) * 100), 0
+    );
+    return centavos / 100;
+  }
+
+  imprimirConsultaEntradas(): void {
+    if (!this.notasEntrada.length || this.carregandoEntradas || this.erroEntradas) return;
+    const { notaFiscal, inicio, fim } = this.filtroEntradasAplicado;
+    const formatarData = (data: string) => data.split('-').reverse().join('/');
+    const periodo = inicio && fim ? `${formatarData(inicio)} a ${formatarData(fim)}`
+      : inicio ? `A partir de ${formatarData(inicio)}` : fim ? `Até ${formatarData(fim)}` : 'Todas as datas';
+    this.pdfReportService.generateTable({
+      title: 'Consulta de entradas',
+      producer: this.sessao?.produtor.nome ?? '—',
+      period: notaFiscal.trim() ? `${periodo} · Nota fiscal: ${notaFiscal.trim()}` : periodo,
+      columns: ['Aquisição', 'Nota fiscal', 'Fornecedor', 'Inscrição', 'Animais', 'Valor registrado'],
+      rows: this.notasEntrada.map(nota => [
+        nota.dataCompra ? formatarData(nota.dataCompra) : '—', nota.numeroNotaFiscal,
+        nota.fornecedor ?? '—', nota.inscricoes ?? '—', String(nota.quantidade),
+        nota.valorRegistrado === null ? 'Não informado' : formatoValorRelatorio.format(nota.valorRegistrado)
+      ]),
+      footer: ['Total de animais', '', '', '', String(this.totalAnimaisEntradas), formatoValorRelatorio.format(this.totalValorEntradas)],
+      rightAlignedColumns: [4, 5],
+      filename: 'consulta-entradas.pdf'
+    });
+  }
+
   get saidasConsultadas(): Venda[] {
     const { inicio, fim } = this.periodoSaidas;
     const notaFiscal = this.filtroSaidas.notaFiscal.trim().toLowerCase();
@@ -423,13 +563,22 @@ export class AppComponent implements OnInit, OnDestroy {
       (!inicio || venda.dataEmissao >= inicio) && (!fim || venda.dataEmissao <= fim));
   }
 
+  get totalAnimaisSaidas(): number {
+    return this.saidasConsultadas.reduce((total, venda) => total + venda.animais.length, 0);
+  }
+
+  get totalValorSaidas(): number {
+    const centavos = this.saidasConsultadas.reduce(
+      (total, venda) => total + Math.round((venda.valorTotal ?? 0) * 100), 0
+    );
+    return centavos / 100;
+  }
+
   imprimirConsultaSaidas(): void {
     const saidas = this.saidasConsultadas;
     if (!saidas.length || this.carregandoVendas || this.erroPeriodoSaidas || this.erroCarregarVendas) return;
     const { inicio, fim } = this.periodoSaidas;
     const formatarData = (data: string) => data.split('-').reverse().join('/');
-    const moeda = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
-    const totalAnimais = saidas.reduce((total, venda) => total + venda.animais.length, 0);
     this.pdfReportService.generateTable({
       title: 'Consulta de saídas',
       producer: this.sessao?.produtor.nome ?? '—',
@@ -438,14 +587,21 @@ export class AppComponent implements OnInit, OnDestroy {
       columns: ['Emissão', 'Nota fiscal', 'Comprador', 'Inscrição', 'Animais', 'Valor'],
       rows: saidas.map((venda) => [
         formatarData(venda.dataEmissao), venda.numeroNotaFiscal, venda.compradorNome, venda.produtorNome,
-        String(venda.animais.length), venda.valorTotal === null ? 'Pendente' : moeda.format(venda.valorTotal)
+        String(venda.animais.length), venda.valorTotal === null ? 'Pendente' : formatoValorRelatorio.format(venda.valorTotal)
       ]),
-      footer: ['Total de animais', '', '', '', String(totalAnimais), ''],
+      footer: ['Total de animais', '', '', '', String(this.totalAnimaisSaidas), formatoValorRelatorio.format(this.totalValorSaidas)],
       rightAlignedColumns: [4, 5],
       filename: 'consulta-saidas.pdf'
     });
   }
-  get animaisDisponiveisVenda():Animal[]{const areaId=this.formularioVenda.controls.areaId.value;return this.animais.filter(a=>!!a.id&&a.areaId===areaId&&(a.status==='ATIVO'||this.animaisSelecionadosVenda.has(a.id!)));}
+  get animaisDisponiveisVenda(): Animal[] {
+    const areaId = this.formularioVenda.controls.areaId.value;
+    return this.animais
+      .filter(({ id, areaId: areaAnimal, status }) =>
+        !!id && areaAnimal === areaId && (status === 'ATIVO' || this.animaisSelecionadosVenda.has(id))
+      )
+      .sort((a, b) => (b.dataNascimento ?? '').localeCompare(a.dataNascimento ?? ''));
+  }
   alternarAnimalVenda(id:number,marcado:boolean):void{marcado?this.animaisSelecionadosVenda.add(id):this.animaisSelecionadosVenda.delete(id);}
   alterarInscricaoVenda():void{this.animaisSelecionadosVenda.clear();}
   sincronizarVencimentoVenda():void{const emissao=this.formularioVenda.controls.dataEmissao.value;if(emissao)this.formularioVenda.controls.dataPrimeiroVencimento.setValue(emissao);}
@@ -483,14 +639,98 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   get fornecedoresClientesLancamento():FornecedorCliente[]{const cliente=this.formularioLancamento.controls.tipo.value==='ENTRADA';return this.fornecedoresClientes.filter(p=>p.ativo&&(cliente?p.cliente:p.fornecedor));}
-  tipoLancamentoAlterado():void{this.formularioLancamento.patchValue({categoria:'',subcategoria:'',descricao:'',fornecedorClienteId:null});}
-  abrirModalFornecedorCliente(item?:FornecedorCliente):void{this.editandoFornecedorClienteId=item?.id??null;this.modalFornecedorClienteAberto=true;this.erroFinanceiro='';this.formularioFornecedorCliente.reset(item?{nome:item.nome,documento:item.documento??'',telefone:item.telefone??'',endereco:item.endereco??'',cliente:item.cliente,fornecedor:item.fornecedor,ativo:item.ativo}:{nome:'',documento:'',telefone:'',endereco:'',cliente:this.formularioLancamento.controls.tipo.value==='ENTRADA',fornecedor:this.formularioLancamento.controls.tipo.value!=='ENTRADA',ativo:true});}
-  novoFornecedorCliente():void{this.editandoFornecedorClienteId=null;this.formularioFornecedorCliente.reset({nome:'',documento:'',telefone:'',endereco:'',cliente:this.formularioLancamento.controls.tipo.value==='ENTRADA',fornecedor:this.formularioLancamento.controls.tipo.value!=='ENTRADA',ativo:true});}
-  fecharModalFornecedorCliente():void{this.modalFornecedorClienteAberto=false;this.editandoFornecedorClienteId=null;}
-  salvarFornecedorCliente():void{const d=this.formularioFornecedorCliente.getRawValue(),novo=this.editandoFornecedorClienteId===null;if(this.formularioFornecedorCliente.invalid||(!d.cliente&&!d.fornecedor)){this.erroFinanceiro='Informe o nome e marque Cliente e/ou Fornecedor.';return;}const req=this.editandoFornecedorClienteId?this.financeiroService.atualizarFornecedorCliente(this.editandoFornecedorClienteId,d):this.financeiroService.criarFornecedorCliente(d);req.subscribe({next:p=>{this.fecharModalFornecedorCliente();this.carregarFinanceiro();if(novo&&p.ativo&&((this.formularioLancamento.controls.tipo.value==='ENTRADA'&&p.cliente)||(this.formularioLancamento.controls.tipo.value!=='ENTRADA'&&p.fornecedor)))this.formularioLancamento.controls.fornecedorClienteId.setValue(p.id);this.mensagemFinanceiro='Cadastro de fornecedor/cliente salvo com sucesso.';},error:(e:HttpErrorResponse)=>this.erroFinanceiro=this.mensagemApi(e,'Não foi possível salvar o fornecedor/cliente.')});}
+  tipoLancamentoAlterado(): void {
+    const tipo = this.formularioLancamento.controls.tipo;
+    if (tipo.value !== 'SAIDA' && this.vinculoGadoFormulario) {
+      tipo.setValue('SAIDA');
+      this.erroFinanceiro = 'Remova o vínculo com o gado antes de mudar o tipo da despesa.';
+      return;
+    }
+    this.formularioLancamento.patchValue({categoria:'',subcategoria:'',descricao:'',fornecedorClienteId:null});
+  }
+  erroFornecedorCliente = '';
+  salvandoFornecedorCliente = false;
+
+  abrirModalFornecedorCliente(item?: FornecedorCliente): void {
+    if (this.salvandoFornecedorCliente) return;
+    this.editandoFornecedorClienteId = item?.id ?? null;
+    this.modalFornecedorClienteAberto = true;
+    this.erroFornecedorCliente = '';
+    this.erroFinanceiro = '';
+    this.mensagemFinanceiro = '';
+    const receita = this.formularioLancamento.controls.tipo.value === 'ENTRADA';
+    this.formularioFornecedorCliente.reset({
+      nome: item?.nome ?? '',
+      documento: item?.documento ?? '',
+      telefone: item?.telefone ?? '',
+      endereco: item?.endereco ?? '',
+      cliente: item?.cliente ?? receita,
+      fornecedor: item?.fornecedor ?? !receita,
+      ativo: item?.ativo ?? true
+    });
+  }
+
+  novoFornecedorCliente(): void {
+    this.abrirModalFornecedorCliente();
+  }
+
+  fecharModalFornecedorCliente(): void {
+    if (this.salvandoFornecedorCliente) return;
+    this.modalFornecedorClienteAberto = false;
+    this.editandoFornecedorClienteId = null;
+    this.erroFornecedorCliente = '';
+  }
+
+  salvarFornecedorCliente(): void {
+    if (this.salvandoFornecedorCliente) return;
+    const id = this.editandoFornecedorClienteId;
+    const dados = this.formularioFornecedorCliente.getRawValue();
+    dados.nome = dados.nome.trim();
+    if (!dados.nome || this.formularioFornecedorCliente.invalid) {
+      this.erroFornecedorCliente = 'Informe o nome ou a razão social com até 150 caracteres.';
+      return;
+    }
+    if (!dados.cliente && !dados.fornecedor) {
+      this.erroFornecedorCliente = 'Marque Cliente, Fornecedor ou ambos.';
+      return;
+    }
+
+    this.erroFornecedorCliente = '';
+    this.salvandoFornecedorCliente = true;
+    const requisicao = id === null
+      ? this.financeiroService.criarFornecedorCliente(dados)
+      : this.financeiroService.atualizarFornecedorCliente(id, dados);
+    requisicao.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: salvo => {
+        this.salvandoFornecedorCliente = false;
+        this.fornecedoresClientes = [
+          ...this.fornecedoresClientes.filter(item => item.id !== salvo.id), salvo
+        ].sort((a, b) => Number(b.ativo) - Number(a.ativo) || a.nome.localeCompare(b.nome, 'pt-BR'));
+        const campo = this.formularioLancamento.controls.fornecedorClienteId;
+        const disponivel = this.fornecedoresClientesLancamento.some(item => item.id === salvo.id);
+        if (id === null && disponivel) campo.setValue(salvo.id);
+        if (campo.value === salvo.id && !disponivel) campo.setValue(null);
+        this.fecharModalFornecedorCliente();
+        this.mensagemFinanceiro = id === null ? 'Cadastro salvo com sucesso.' : 'Cadastro atualizado com sucesso.';
+        this.carregarFinanceiro();
+      },
+      error: (erro: HttpErrorResponse) => {
+        this.salvandoFornecedorCliente = false;
+        this.erroFornecedorCliente = erro.status === 409
+          ? 'Já existe um cliente ou fornecedor com esse nome. Use outro nome ou edite o cadastro existente.'
+          : this.mensagemApi(erro, 'Não foi possível salvar o fornecedor/cliente.');
+      }
+    });
+  }
 
   get categoriasLancamento():CategoriaDespesa[]{const receita=this.formularioLancamento.controls.tipo.value==='ENTRADA';return this.categoriasDespesa.filter(item=>receita?item.receita:item.despesa);}
-  get subcategoriasLancamento(){return this.categoriasLancamento.find(item=>item.nome===this.formularioLancamento.controls.categoria.value)?.subcategorias??[];}
+  get categoriaLancamentoSelecionada(): CategoriaDespesa | undefined {
+    return this.categoriasLancamento.find(item => item.nome === this.formularioLancamento.controls.categoria.value);
+  }
+  get subcategoriasLancamento(){return this.categoriaLancamentoSelecionada?.subcategorias??[];}
+  get subcategoriaLancamentoValida(): boolean {
+    return this.subcategoriasLancamento.some(item => item.nome === this.formularioLancamento.controls.subcategoria.value);
+  }
   get subcategoriasCategoriaSelecionada(){return this.categoriasDespesa.find(item=>item.id===this.categoriaDespesaSelecionadaId)?.subcategorias??[];}
   abrirModalCategoriaDespesa(modo:'CRIAR'|'EDITAR'):void{this.modoCategoriaDespesa=modo;this.modalCategoriaDespesaAberto=true;this.erroFinanceiro='';this.categoriaDespesaSelecionadaId=null;this.subcategoriaDespesaSelecionadaId=null;this.editandoCategoriaDespesaId=null;this.novaCategoriaDespesa='';this.novaSubcategoriaDespesa='';this.novaCategoriaReceita=this.formularioLancamento.controls.tipo.value==='ENTRADA';this.novaCategoriaDespesaMarcador=this.formularioLancamento.controls.tipo.value!=='ENTRADA';}
   selecionarCategoriaDespesaParaEditar():void{const categoria=this.categoriasDespesa.find(item=>item.id===this.categoriaDespesaSelecionadaId);this.editandoCategoriaDespesaId=categoria?.id??null;this.novaCategoriaDespesa=categoria?.nome??'';this.novaCategoriaReceita=categoria?.receita??false;this.novaCategoriaDespesaMarcador=categoria?.despesa??false;this.subcategoriaDespesaSelecionadaId=null;this.novaSubcategoriaDespesa='';}
@@ -554,18 +794,29 @@ export class AppComponent implements OnInit, OnDestroy {
 
   salvarLancamento():void {
     this.erroFinanceiro='';this.mensagemFinanceiro='';this.tentouSalvarLancamento=true;
+    const categoriaValida = !!this.categoriaLancamentoSelecionada;
+    const subcategoriaValida = this.subcategoriaLancamentoValida;
     const descricaoObrigatoria=this.formularioLancamento.controls.tipo.value!=='COMPRA_GADO'&&!this.formularioLancamento.controls.descricao.value?.trim();
     if(descricaoObrigatoria)this.formularioLancamento.controls.descricao.setErrors({required:true});
-    if(this.formularioLancamento.invalid||descricaoObrigatoria){
+    if(this.formularioLancamento.invalid||descricaoObrigatoria||!categoriaValida||!subcategoriaValida){
       this.formularioLancamento.markAllAsTouched();const p:string[]=[];const c=this.formularioLancamento.controls;
-      if(c.contaBancariaId.invalid)p.push('Conta bancária');if(c.tipo.invalid)p.push('Tipo');if(c.categoria.invalid)p.push('Categoria');if(c.subcategoria.invalid)p.push('Subcategoria');if(descricaoObrigatoria)p.push('Descrição');if(c.fornecedorClienteId.invalid)p.push('Fornecedor ou cliente');if(c.valor.invalid)p.push('Valor total maior que zero');if(c.dataLancamento.invalid)p.push('Data de emissão');if(c.dataVencimento.invalid)p.push('Data de vencimento');if(c.recorrente.value&&c.quantidadeParcelas.invalid)p.push('Quantidade de meses entre 1 e 120');
+      if(c.contaBancariaId.invalid)p.push('Conta bancária');if(c.tipo.invalid)p.push('Tipo');if(!categoriaValida)p.push('Categoria');if(!subcategoriaValida)p.push('Subcategoria');if(descricaoObrigatoria)p.push('Descrição');if(c.fornecedorClienteId.invalid)p.push('Fornecedor ou cliente');if(c.valor.invalid)p.push('Valor total maior que zero');if(c.dataLancamento.invalid)p.push('Data de emissão');if(c.dataVencimento.invalid)p.push('Data de vencimento');if(c.recorrente.value&&c.quantidadeParcelas.invalid)p.push('Quantidade de meses entre 1 e 120');
       this.erroFinanceiro=`Não foi possível ${this.editandoLancamentoId?'salvar as alterações':'salvar o lançamento'}. Preencha os campos destacados: ${p.join(', ')}.`;
-      setTimeout(()=>{const campo=document.querySelector('#formulario-lancamento input.ng-invalid,#formulario-lancamento select.ng-invalid,#formulario-lancamento textarea.ng-invalid') as HTMLElement|null;campo?.scrollIntoView({behavior:'smooth',block:'center'});campo?.focus();});return;
+      setTimeout(()=>{const campo=document.querySelector('#formulario-lancamento :is(input.ng-invalid, select.ng-invalid, select[aria-invalid="true"], textarea.ng-invalid)') as HTMLElement|null;campo?.scrollIntoView({behavior:'smooth',block:'center'});campo?.focus();});return;
     }
     if(this.formularioLancamento.controls.tipo.value==='ENTRADA'&&!this.formularioLancamento.controls.areaId.value){this.erroFinanceiro='Não foi possível salvar a receita. A área é obrigatória para venda de gado e demais receitas.';return;}
     const emissao=this.formularioLancamento.controls.dataLancamento.value,efetivacao=this.formularioLancamento.controls.dataEfetivacao.value;if(emissao&&efetivacao&&efetivacao<emissao){this.erroFinanceiro='A data de pagamento ou recebimento não pode ser menor que a data de emissão.';return;}
     const estavaEditando=!!this.editandoLancamentoId,registrandoPagamento=estavaEditando&&!!this.formularioLancamento.controls.dataEfetivacao.value;
-    const requisicao=this.editandoLancamentoId?this.financeiroService.atualizarLancamento(this.editandoLancamentoId,this.formularioLancamento.getRawValue()):this.financeiroService.criarLancamento(this.formularioLancamento.getRawValue());
+    const vinculo = this.vinculoGadoFormulario;
+    if (vinculo && vinculo.dataEmissao !== emissao) {
+      this.erroFinanceiro = 'A data de emissão mudou. Selecione um movimento da nova data ou remova o vínculo.';
+      return;
+    }
+    const pendente = this.vinculoGadoPendente;
+    const dados = { ...this.formularioLancamento.getRawValue(), vinculoGado: pendente ? { tipo: pendente.tipo, id: pendente.id } : pendente };
+    const requisicao = this.editandoLancamentoId
+      ? this.financeiroService.atualizarLancamento(this.editandoLancamentoId, dados)
+      : this.financeiroService.criarLancamento(dados);
     const meses=this.formularioLancamento.controls.recorrente.value?Number(this.formularioLancamento.controls.quantidadeParcelas.value):1;
     requisicao.subscribe({next:()=>{if(emissao)this.ultimaDataEmissaoLancamento=emissao;this.mensagemFinanceiro=registrandoPagamento?'Pagamento registrado e lançamento baixado com sucesso.':estavaEditando?'Lançamento atualizado com sucesso.':meses>1?`Despesa programada por ${meses} meses. As ocorrências futuras ficaram sem data de pagamento.`:'Lançamento financeiro salvo com sucesso.';this.tentouSalvarLancamento=false;this.cancelarEdicaoLancamento(false);this.carregarFinanceiro();setTimeout(()=>document.querySelector('.finance-feedback')?.scrollIntoView({behavior:'smooth',block:'center'}));},error:(e:HttpErrorResponse)=>{this.erroFinanceiro=this.mensagemApi(e,'Não foi possível salvar o lançamento.');setTimeout(()=>document.querySelector('.finance-feedback')?.scrollIntoView({behavior:'smooth',block:'center'}));}});
   }
@@ -575,12 +826,14 @@ export class AppComponent implements OnInit, OnDestroy {
   copiarVencimentoParaEfetivacao():void{const c=this.formularioLancamento.controls;if(!c.dataEfetivacao.value&&c.dataVencimento.value)c.dataEfetivacao.setValue(c.dataVencimento.value);}
   private abrirFormularioLancamento(lancamento?:Lancamento):void{
     this.editandoLancamentoId=lancamento?.id??null;
+    this.vinculoGadoOriginal = lancamento ? this.lerVinculoGado(lancamento) : null;
+    this.vinculoGadoPendente = undefined;
     this.exibindoFormularioLancamento=true;
     this.tentouSalvarLancamento=false;
     this.erroFinanceiro='';
     this.mensagemFinanceiro='';
     this.formularioLancamento.reset(lancamento?{
-      contaBancariaId:lancamento.contaBancariaId,tipo:lancamento.tipo,categoria:lancamento.categoria,subcategoria:lancamento.subcategoria??'',descricao:lancamento.descricao,
+      contaBancariaId:lancamento.contaBancariaId,tipo:lancamento.tipo,categoria:lancamento.categoria?.trim()??'',subcategoria:lancamento.subcategoria?.trim()??'',descricao:lancamento.descricao,
       fornecedorClienteId:lancamento.fornecedorClienteId,valor:lancamento.valor,dataLancamento:lancamento.dataLancamento,dataVencimento:lancamento.dataVencimento,
       dataEfetivacao:lancamento.dataEfetivacao??'',recorrente:false,quantidadeParcelas:1,areaId:lancamento.areaId,pastoId:lancamento.pastoId
     }:{
@@ -592,7 +845,60 @@ export class AppComponent implements OnInit, OnDestroy {
   }
   novoLancamento():void{this.abrirFormularioLancamento();}
   editarLancamento(l:Lancamento):void{this.abrirFormularioLancamento(l);}
-  cancelarEdicaoLancamento(limparMensagens=true):void{this.editandoLancamentoId=null;this.exibindoFormularioLancamento=false;this.formularioLancamento.reset({contaBancariaId:null,tipo:'SAIDA',categoria:'',subcategoria:'',descricao:'',fornecedorClienteId:null,valor:null,dataLancamento:this.ultimaDataEmissaoLancamento,dataVencimento:'',dataEfetivacao:'',recorrente:false,quantidadeParcelas:1,areaId:null,pastoId:null});if(limparMensagens){this.erroFinanceiro='';this.mensagemFinanceiro='';}window.scrollTo({top:0,behavior:'smooth'});}
+
+  get vinculoGadoFormulario(): VinculoGadoFormulario | null {
+    return this.vinculoGadoPendente === undefined ? this.vinculoGadoOriginal : this.vinculoGadoPendente;
+  }
+
+  private lerVinculoGado(despesa: Lancamento): VinculoGadoFormulario | null {
+    const { tipoVinculoGado, vinculoGadoId, descricaoVinculoGado, dataLancamento } = despesa;
+    return tipoVinculoGado && vinculoGadoId
+      ? { tipo: tipoVinculoGado, id: vinculoGadoId, descricao: descricaoVinculoGado ?? '', dataEmissao: dataLancamento }
+      : null;
+  }
+
+  abrirVinculoGadoFormulario(dialogo: HTMLDialogElement): void {
+    const { tipo, dataLancamento, descricao } = this.formularioLancamento.getRawValue();
+    if (tipo !== 'SAIDA') return;
+    if (!dataLancamento) {
+      this.erroFinanceiro = 'Informe a data de emissão para localizar a compra ou venda.';
+      document.getElementById('emissao-lancamento')?.focus();
+      return;
+    }
+    this.erroFinanceiro = '';
+    const atual = this.vinculoGadoFormulario;
+    const selecao: SelecaoVinculoGado = {
+      descricao: descricao || 'Despesa', dataEmissao: dataLancamento, atual,
+      movimentos: [], selecionado: null, carregando: true, erro: ''
+    };
+    this.selecaoVinculoGado = selecao;
+    dialogo.showModal();
+    this.financeiroService.movimentosGadoPorData(dataLancamento).subscribe({
+      next: ({ dataEmissao, movimentos }) => {
+        selecao.dataEmissao = dataEmissao;
+        selecao.movimentos = movimentos;
+        selecao.selecionado = movimentos.find(m => atual && m.tipo === atual.tipo && m.id === atual.id) ?? null;
+        selecao.carregando = false;
+      },
+      error: (erro: HttpErrorResponse) => {
+        selecao.erro = this.mensagemApi(erro, 'Não foi possível carregar os movimentos de gado.');
+        selecao.carregando = false;
+      }
+    });
+  }
+
+  confirmarVinculoGado(dialogo: HTMLDialogElement, remover = false): void {
+    const selecao = this.selecaoVinculoGado;
+    if (!selecao || (!remover && !selecao.selecionado)) return;
+    const movimento = remover ? null : selecao.selecionado;
+    this.vinculoGadoPendente = movimento && {
+      tipo: movimento.tipo, id: movimento.id, dataEmissao: selecao.dataEmissao,
+      descricao: [movimento.notaFiscal ? `NF ${movimento.notaFiscal}` : movimento.referencia, movimento.parceiro].filter(Boolean).join(' · ')
+    };
+    dialogo.close();
+  }
+
+  cancelarEdicaoLancamento(limparMensagens=true):void{this.editandoLancamentoId=null;this.exibindoFormularioLancamento=false;this.vinculoGadoOriginal=null;this.vinculoGadoPendente=undefined;this.formularioLancamento.reset({contaBancariaId:null,tipo:'SAIDA',categoria:'',subcategoria:'',descricao:'',fornecedorClienteId:null,valor:null,dataLancamento:this.ultimaDataEmissaoLancamento,dataVencimento:'',dataEfetivacao:'',recorrente:false,quantidadeParcelas:1,areaId:null,pastoId:null});if(limparMensagens){this.erroFinanceiro='';this.mensagemFinanceiro='';}window.scrollTo({top:0,behavior:'smooth'});}
   carregarTravaFinanceira():void{this.financeiroService.trava().subscribe({next:t=>{this.travaFinanceiraAtual=t.dataTrava;this.dataTravaFinanceira=t.dataTrava??'';},error:(e:HttpErrorResponse)=>this.erroFinanceiro=this.mensagemApi(e,'Não foi possível carregar a trava financeira.')});}
   salvarTravaFinanceira():void{if(!this.dataTravaFinanceira){this.erroFinanceiro='Informe a data da trava.';return;}this.salvandoTrava=true;this.erroFinanceiro='';this.financeiroService.salvarTrava(this.dataTravaFinanceira).subscribe({next:t=>{this.travaFinanceiraAtual=t.dataTrava;this.mensagemFinanceiro=`Período travado até ${this.dataTravaFinanceira}.`;this.salvandoTrava=false;},error:(e:HttpErrorResponse)=>{this.erroFinanceiro=this.mensagemApi(e,'Não foi possível salvar a trava.');this.salvandoTrava=false;}});}
   excluirLancamento(l:Lancamento):void{if(!confirm(`Deseja realmente excluir o lançamento "${l.descricao}"?`))return;this.erroFinanceiro='';this.mensagemFinanceiro='';this.financeiroService.excluirLancamento(l.id).subscribe({next:()=>{if(this.editandoLancamentoId===l.id)this.cancelarEdicaoLancamento(false);if(this.lancamentoVisualizadoId===l.id)this.lancamentoVisualizadoId=null;this.mensagemFinanceiro='Lançamento excluído com sucesso.';this.carregarFinanceiro();},error:(e:HttpErrorResponse)=>this.erroFinanceiro=this.mensagemApi(e,'Não foi possível excluir o lançamento.')});}
@@ -670,8 +976,102 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   gerarRelatorios(): void {
-    this.relatorioService.consolidado(this.filtroRelatorio.areaId).subscribe({ next: (dados) => this.consolidado = dados, error: () => this.erro = 'Não foi possível gerar o relatório consolidado.' });
-    this.relatorioService.historico(this.filtroRelatorio).subscribe({ next: (dados) => this.historico = dados, error: () => this.erro = 'Não foi possível gerar o histórico por pasto.' });
+    if (!this.gerandoPdfPastos) this.consultarPastos(false);
+  }
+
+  gerarRelatorioPastos(): void {
+    if (this.gerandoPdfPastos) return;
+    const { dataInicio, dataFim } = this.filtroRelatorio;
+    if (dataInicio && dataFim && dataInicio > dataFim) {
+      this.erroRelatorioPastos = 'A data inicial deve ser anterior ou igual à data final.';
+      return;
+    }
+    this.consultarPastos(true);
+  }
+
+  private consultarPastos(emitirPdf: boolean): void {
+    const consulta = ++this.consultaPastos;
+    const produtorId = this.sessao?.produtor.id;
+    const filtro = { ...this.filtroRelatorio };
+    const incluirHistorico = this.historicoVisivel || !!filtro.dataInicio || !!filtro.dataFim;
+    this.gerandoPdfPastos = emitirPdf;
+    this.erroRelatorioPastos = '';
+
+    forkJoin({
+      consolidado: this.relatorioService.consolidado(filtro.areaId),
+      historico: this.relatorioService.historico(filtro),
+      estoque: emitirPdf ? this.service.listar() : of(null)
+    }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: ({ consolidado, historico, estoque }) => {
+        if (consulta !== this.consultaPastos || produtorId !== this.sessao?.produtor.id) return;
+        this.gerandoPdfPastos = false;
+        this.consolidado = consolidado;
+        this.historico = historico;
+        this.pastoRelatorioExpandidoId = null;
+        this.animaisPastoRelatorio = [];
+        if (estoque) {
+          this.animaisEstoque = estoque;
+          try {
+            this.imprimirEstoquePastos(filtro, incluirHistorico);
+          } catch {
+            this.erroRelatorioPastos = 'Não foi possível gerar o PDF do estoque por pasto.';
+          }
+        }
+      },
+      error: (erro: HttpErrorResponse) => {
+        if (consulta !== this.consultaPastos || produtorId !== this.sessao?.produtor.id) return;
+        this.gerandoPdfPastos = false;
+        this.erroRelatorioPastos = this.mensagemApi(erro, 'Não foi possível consultar o estoque por pasto.');
+      }
+    });
+  }
+
+  private imprimirEstoquePastos(filtro: typeof this.filtroRelatorio, incluirHistorico: boolean): void {
+    const { areaId, dataInicio, dataFim } = filtro;
+    const area = this.areas.find(item => item.id === areaId);
+    const pastos = this.consolidadoPorPasto;
+    const resumo = (pastoId: number, sexo: Sexo) => this.resumoIdadePastoTabela(pastoId, sexo, areaId)
+      .map(item => `${item.faixa}: ${item.total}`).join('\n') || '—';
+    const formatarData = (data: string) => data.split('-').reverse().join('/');
+    const periodo = dataInicio && dataFim ? `${formatarData(dataInicio)} a ${formatarData(dataFim)}`
+      : dataInicio ? `A partir de ${formatarData(dataInicio)}` : dataFim ? `Até ${formatarData(dataFim)}` : 'Todas as datas';
+    const dataHora = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+    const valor = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const local = (pasto: string | null, inscricao: string | null) => [pasto, inscricao].filter(Boolean).join('\n') || '—';
+
+    this.pdfReportService.generateTable({
+      title: 'Estoque de Gado por Pasto',
+      producer: this.sessao?.produtor.nome ?? '—',
+      period: 'Estoque atual na data da emissão',
+      metadata: [area ? `${area.nome} · Inscrição ${area.inscricao}` : areaId ? `Área ${areaId}` : 'Todas as inscrições'],
+      orientation: 'portrait',
+      columns: ['Pasto', 'Fêmeas por idade', 'Machos por idade', 'Total'],
+      rows: pastos.length ? pastos.map(pasto => [
+        pasto.pastoNome, resumo(pasto.pastoId, 'F'), resumo(pasto.pastoId, 'M'), String(pasto.total)
+      ]) : [['Nenhum pasto com animais ativos', '', '', '']],
+      footer: [
+        'Saldo final',
+        String(pastos.reduce((total, pasto) => total + pasto.femeas, 0)),
+        String(pastos.reduce((total, pasto) => total + pasto.machos, 0)),
+        String(this.totalConsolidado)
+      ],
+      columnWidths: { 0: 54, 1: 56, 2: 56, 3: 20 },
+      rightAlignedColumns: [3],
+      resumoFinal: this.resumoCustoEstoquePasto(areaId),
+      filename: 'estoque-de-gado-por-pasto.pdf',
+      additionalTable: incluirHistorico ? {
+        title: 'Histórico de movimentações',
+        period: periodo,
+        columns: ['Data', 'Animal', 'Compra (R$)', 'Origem', 'Destino', 'Movimentação'],
+        rows: this.historico.length ? this.historico.map(item => [
+          dataHora.format(new Date(item.movimentadoEm)), `${item.animalNome || 'Sem nome'}\nBrinco ${item.brinco}`,
+          item.valorCompra == null ? '—' : valor.format(item.valorCompra),
+          local(item.pastoOrigem, item.inscricaoOrigem), local(item.pastoDestino, item.inscricaoDestino), item.observacao || '—'
+        ]) : [['Nenhuma movimentação', '', '', '', '', '']],
+        columnWidths: { 0: 23, 1: 31, 2: 23, 3: 31, 4: 31, 5: 47 },
+        rightAlignedColumns: [2]
+      } : undefined
+    });
   }
 
   gerarControleAnimais():void{
@@ -683,6 +1083,7 @@ export class AppComponent implements OnInit, OnDestroy {
   consultarMovimentacaoAnimais(): void {
     const consulta = ++this.consultaMovimentacao;
     const ano = this.filtroMovimentacaoAno;
+    const areaIdConsultada = this.filtroMovimentacaoAreaId;
     this.movimentacaoAnimais = null;
     this.erroMovimentacao = '';
     if (ano === null || !Number.isInteger(ano) || ano < 1000 || ano > 9999) {
@@ -692,7 +1093,7 @@ export class AppComponent implements OnInit, OnDestroy {
     }
 
     this.carregandoMovimentacao = true;
-    this.relatorioService.movimentacaoAnimais(ano, this.filtroMovimentacaoAreaId)
+    this.relatorioService.movimentacaoAnimais(ano, areaIdConsultada)
       .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: dados => {
           if (consulta !== this.consultaMovimentacao) return;
@@ -701,17 +1102,9 @@ export class AppComponent implements OnInit, OnDestroy {
             nome: formatarMes.format(new Date(dados.ano, mes, 1)),
             linhas: []
           }));
-          const resumoPorInscricao = new Map(dados.saldosIniciais.map(linha => [
-            linha.areaId, {...linha, entradas: 0, saidas: 0}
-          ]));
           for (const linha of dados.linhas) {
             this.mesesMovimentacao[Number(linha.data.slice(5, 7)) - 1].linhas.push(linha);
-            const resumo = resumoPorInscricao.get(linha.areaId)!;
-            resumo.entradas += linha.entradas;
-            resumo.saidas += linha.saidas;
-            resumo.saldo = linha.saldo;
           }
-          this.resumoMovimentacao = [...resumoPorInscricao.values()];
           this.movimentacaoAnimais = dados;
           this.carregandoMovimentacao = false;
         },
@@ -721,6 +1114,36 @@ export class AppComponent implements OnInit, OnDestroy {
           this.carregandoMovimentacao = false;
         }
       });
+  }
+
+  imprimirMovimentacaoAnimais(): void {
+    const relatorio = this.movimentacaoAnimais;
+    if (!relatorio || this.carregandoMovimentacao) return;
+
+    const inscricao = (linha: {inscricao: string; areaNome: string}) =>
+      linha.areaNome && linha.areaNome !== linha.inscricao ? `${linha.inscricao} · ${linha.areaNome}` : linha.inscricao;
+    const formatarData = (data: string) => data.split('-').reverse().join('/');
+    const {ano, areaConsultada, saldoInicial, totais} = relatorio;
+    this.pdfReportService.generateTable({
+      title: 'Entrada e Saída de Animais',
+      producer: this.sessao?.produtor.nome ?? '—',
+      period: `01/01/${ano} a 31/12/${ano}`,
+      metadata: [areaConsultada ? `Inscrição: ${inscricao(areaConsultada)}` : 'Todas as inscrições'],
+      columns: ['Data', 'Inscrição', 'Comprador / vendedor', 'Nota fiscal', 'Entrada', 'Saída', 'Saldo de animais'],
+      rows: [
+        [`31/12/${ano - 1}`, 'Saldo anterior', '—', '—', '—', '—', String(saldoInicial)],
+        ...relatorio.linhas.map(linha => [
+          formatarData(linha.data), inscricao(linha), linha.nomeParceiro || '—', linha.numeroNotaFiscal ?? linha.descricao,
+          String(linha.entradas), String(linha.saidas), String(linha.saldo)
+        ])
+      ],
+      footer: ['Totais do ano', '', '', '', String(totais.entradas), String(totais.saidas), String(totais.saldo)],
+      filename: `entrada-saida-animais-${ano}.pdf`,
+      orientation: 'portrait',
+      columnWidths: {0: 23, 1: 36, 2: 32, 3: 30, 4: 19, 5: 17, 6: 29},
+      cellPadding: 1.5,
+      rightAlignedColumns: [4, 5, 6]
+    });
   }
 
   resumoFaixasControle(faixas:Record<string,number>):string{return ['0 a 12 meses','13 a 24 meses','25 a 36 meses','37 a 48 meses','Acima de 48 meses','Idade não informada'].filter(f=>faixas[f]).map(f=>`${f}: ${faixas[f]}`).join(' · ')||'Nenhum';}
@@ -823,6 +1246,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if(pagina==='financeiro-lancamentos'){this.cancelarEdicaoLancamento(false);this.filtroSituacaoMovimentos='A_PAGAR';this.filtroMovimento.dataFim=this.dataAposDias(7);}
     if(pagina==='relatorio-animais')this.filtroStatusAnimaisRelatorio='ATIVO';
     this.atualizarTudo();
+    if (pagina === 'consulta-entradas') this.buscarEntradas();
     if(pagina==='meu-perfil')this.carregarPerfil();
     if(pagina==='produtor-usuarios')this.carregarUsuariosProdutor();
     if(pagina==='plataforma-clientes')this.carregarClientes();
@@ -840,12 +1264,28 @@ export class AppComponent implements OnInit, OnDestroy {
     document.querySelectorAll<HTMLDetailsElement>('.nav-menu[open]').forEach((menu) => menu.removeAttribute('open'));
   }
 
+  resumoCustoEstoquePasto(areaId: number | null): string {
+    let centavos = 0;
+    let semValor = 0;
+    for (const animal of this.animaisEstoque) {
+      if (animal.status !== 'ATIVO' || animal.pastoId == null || (areaId !== null && animal.areaId !== areaId)) continue;
+      if (animal.valorCompra == null) {
+        semValor++;
+      } else {
+        centavos += Math.round(animal.valorCompra * 100);
+      }
+    }
+    const custo = (centavos / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    const aviso = semValor ? ` (${semValor} sem valor de compra)` : '';
+    return `Custo total do estoque  ${custo}${aviso}`;
+  }
+
   get totalConsolidado(): number { return this.consolidado.reduce((total, item) => total + item.total, 0); }
 
-  get totalEstoqueInscricoes(): number { return this.animais.filter((animal) => animal.status === 'ATIVO').length; }
+  get totalEstoqueInscricoes(): number { return this.animaisEstoque.filter((animal) => animal.status === 'ATIVO').length; }
 
-  get estoqueTodasInscricoes(): { femeas: number; machos: number; total: number; faixas: { faixa: string; femeas: number; machos: number; total: number }[] } {
-    const animais = this.animais.filter((animal) => animal.status === 'ATIVO');
+  get estoqueTodasInscricoes(): EstoquePorIdade {
+    const animais = this.animaisEstoque.filter((animal) => animal.status === 'ATIVO');
     const ordem = ['0 a 12 meses', '13 a 24 meses', '25 a 36 meses', '37 a 48 meses', 'Acima de 48 meses', 'Idade não informada'];
     const faixas = ordem.map((faixa) => {
       const animaisFaixa = animais.filter((animal) => (this.faixaIdadeAnimal(animal) || 'Idade não informada') === faixa);
@@ -858,10 +1298,10 @@ export class AppComponent implements OnInit, OnDestroy {
     return { femeas, machos, total: femeas + machos, faixas };
   }
 
-  get estoquePorInscricao(): { areaId: number; areaNome: string; inscricao: string; femeas: number; machos: number; total: number; faixas: { faixa: string; femeas: number; machos: number; total: number }[] }[] {
+  get estoquePorInscricao(): EstoqueInscricao[] {
     const ordem = ['0 a 12 meses', '13 a 24 meses', '25 a 36 meses', '37 a 48 meses', 'Acima de 48 meses', 'Idade não informada'];
     return this.areas.map((area) => {
-      const animais = this.animais.filter((animal) => animal.status === 'ATIVO' && animal.areaId === area.id);
+      const animais = this.animaisEstoque.filter((animal) => animal.status === 'ATIVO' && animal.areaId === area.id);
       const faixas = ordem.map((faixa) => {
         const animaisFaixa = animais.filter((animal) => (this.faixaIdadeAnimal(animal) || 'Idade não informada') === faixa);
         const femeas = animaisFaixa.filter((animal) => animal.sexo === 'F').length;
@@ -893,6 +1333,17 @@ export class AppComponent implements OnInit, OnDestroy {
     return [...pastos.values()].filter((pasto) => pasto.total > 0);
   }
 
+  get estoqueDashboardPorPasto(): { pastoId: number; pastoNome: string; total: number }[] {
+    const pastos = new Map<number, { pastoId: number; pastoNome: string; total: number }>();
+    for (const { status, pastoId, pastoNome } of this.animaisEstoque) {
+      if (status !== 'ATIVO' || pastoId == null || !pastoNome) continue;
+      const pasto = pastos.get(pastoId) ?? { pastoId, pastoNome, total: 0 };
+      pasto.total++;
+      pastos.set(pastoId, pasto);
+    }
+    return [...pastos.values()].sort((a, b) => a.pastoNome.localeCompare(b.pastoNome, 'pt-BR'));
+  }
+
   visualizarAnimaisArea(areaId: number): void {
     if (this.areaExpandidaId === areaId) {
       this.areaExpandidaId = null;
@@ -916,7 +1367,7 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     this.pastoRelatorioExpandidoId = chave;
-    this.animaisPastoRelatorio = this.animais.filter((animal) => animal.pastoId === pasto.pastoId && animal.status === 'ATIVO' && (!this.filtroRelatorio.areaId || animal.areaId === this.filtroRelatorio.areaId));
+    this.animaisPastoRelatorio = this.animaisEstoque.filter((animal) => animal.pastoId === pasto.pastoId && animal.status === 'ATIVO' && (!this.filtroRelatorio.areaId || animal.areaId === this.filtroRelatorio.areaId));
     this.carregandoAnimaisPastoRelatorio = false;
   }
 
@@ -933,10 +1384,10 @@ export class AppComponent implements OnInit, OnDestroy {
     return ordem.filter((faixa) => totais.has(faixa)).map((faixa) => ({ faixa, total: totais.get(faixa)! }));
   }
 
-  resumoIdadePastoTabela(pastoId: number, sexo: Sexo): { faixa: string; total: number }[] {
+  resumoIdadePastoTabela(pastoId: number, sexo: Sexo, areaId = this.filtroRelatorio.areaId): { faixa: string; total: number }[] {
     const ordem = ['0 a 12 meses', '13 a 24 meses', '25 a 36 meses', '37 a 48 meses', 'Acima de 48 meses', 'Idade não informada'];
     const totais = new Map<string, number>();
-    for (const animal of this.animais.filter((item) => item.pastoId === pastoId && item.status === 'ATIVO' && item.sexo === sexo && (!this.filtroRelatorio.areaId || item.areaId === this.filtroRelatorio.areaId))) {
+    for (const animal of this.animaisEstoque.filter((item) => item.pastoId === pastoId && item.status === 'ATIVO' && item.sexo === sexo && (areaId === null || item.areaId === areaId))) {
       const faixa = this.faixaIdadeAnimal(animal) || 'Idade não informada';
       totais.set(faixa, (totais.get(faixa) ?? 0) + 1);
     }
@@ -1411,40 +1862,16 @@ export class AppComponent implements OnInit, OnDestroy {
     });
   }
 
-  imprimirEstoqueInscricoes():void{
-    const estoques=this.estoquePorInscricao;
-    const consolidado=this.estoqueTodasInscricoes;
-    if(!consolidado.total)return;
-    const hoje=this.dataLocalHoje();
-    const data=new Intl.DateTimeFormat('pt-BR').format(new Date(`${hoje}T12:00:00`));
-    const rows=estoques.flatMap(estoque=>[
-      ...estoque.faixas.map(faixa=>[
-        estoque.inscricao,
-        estoque.areaNome,
-        faixa.faixa,
-        String(faixa.femeas),
-        String(faixa.machos),
-        String(faixa.total)
-      ]),
-      [estoque.inscricao,estoque.areaNome,'Total da inscrição',String(estoque.femeas),String(estoque.machos),String(estoque.total)]
-    ]);
-    this.pdfReportService.generateTable({
-      title:'Relatório de Estoque por Inscrição',
-      subtitle:'Gado ativo por sexo e faixa de idade',
-      producer:this.sessao?.produtor.nome??'—',
-      period:`Posição em ${data}`,
-      metadata:[`${estoques.length} inscrição(ões) com estoque`],
-      metrics:[
-        {label:'Fêmeas',value:String(consolidado.femeas)},
-        {label:'Machos',value:String(consolidado.machos)},
-        {label:'Total em estoque',value:String(consolidado.total)}
-      ],
-      columns:['Inscrição','Área','Faixa de idade','Fêmeas','Machos','Total'],
-      rows,
-      footer:['Total geral','','',String(consolidado.femeas),String(consolidado.machos),String(consolidado.total)],
-      filename:`estoque-por-inscricao-${hoje}.pdf`,
-      columnWidths:{0:48,1:58,2:72,3:30,4:30,5:30},
-      rightAlignedColumns:[3,4,5]
+  imprimirEstoqueInscricoes(): void {
+    const consolidado = this.estoqueTodasInscricoes;
+    if (!consolidado.total) return;
+    const hoje = this.dataLocalHoje();
+    this.pdfReportService.gerarEstoqueInscricoes({
+      produtor: this.sessao?.produtor.nome ?? '—',
+      data: hoje.split('-').reverse().join('/'),
+      inscricoes: this.estoquePorInscricao,
+      consolidado,
+      filename: `estoque-por-inscricao-${hoje}.pdf`
     });
   }
 
@@ -1479,7 +1906,8 @@ export class AppComponent implements OnInit, OnDestroy {
     });
   }
   imprimirCadastroAnimais():void{
-    const grupos=this.gruposAnimais;
+    const grupos = this.gruposCadastroAnimais;
+    const pasto = this.catalogoPastos.find(item => item.id === this.filtroPastoCadastroAplicado);
     const moeda=new Intl.NumberFormat('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
     const data=(valor:string|null|undefined):string=>valor?new Intl.DateTimeFormat('pt-BR').format(new Date(`${valor}T12:00:00`)):'—';
     const valorTotal=grupos.reduce((total,grupo)=>total+Number(this.valorTotalGrupo(grupo.animais)??0),0);
@@ -1492,10 +1920,14 @@ export class AppComponent implements OnInit, OnDestroy {
       period:this.filtroAquisicaoInicioAplicado||this.filtroAquisicaoFimAplicado
         ?`${this.filtroAquisicaoInicioAplicado?data(this.filtroAquisicaoInicioAplicado):'Início'} a ${this.filtroAquisicaoFimAplicado?data(this.filtroAquisicaoFimAplicado):'Hoje'}`
         :`Posição em ${data(hoje)}`,
-      metadata:[this.busca?`Busca: ${this.busca}`:'Todos os registros',`${grupos.length} registro(s)`],
+      metadata: [
+        ...(this.busca ? [`Busca: ${this.busca}`] : []),
+        ...(pasto ? [`Pasto: ${pasto.nome}`] : []),
+        `${grupos.length} registro(s)`
+      ],
       metrics:[
         {label:'Quantidade de animais',value:String(quantidadeTotal)},
-        {label:'Valor total',value:`R$ ${moeda.format(valorTotal)}`}
+        {label:'Valor total',value:moeda.format(valorTotal)}
       ],
       columns:['Animal','Área / pasto','Espécie / raça','Data de aquisição','Nota fiscal','Quantidade','Valor','Status'],
       rows:grupos.map(grupo=>{
@@ -1804,7 +2236,7 @@ export class AppComponent implements OnInit, OnDestroy {
     });
   }
 
-  get total(): number { return this.consolidado.length ? this.totalConsolidado : this.animais.filter(a=>a.status==='ATIVO').length; }
+  get total(): number { return this.totalEstoqueInscricoes; }
   get valorUnitarioLote(): number | null {
     const total = this.formularioLote.controls.valorItem.value;
     const quantidade = this.formularioLote.controls.quantidade.value;
@@ -1889,8 +2321,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
   get pesoTotalAnimaisRelatorio():number{return this.animaisRelatorioFiltrados.reduce((t,a)=>t+Number(a.peso??0),0);}
   get valorTotalAnimaisRelatorio():number{return this.animaisRelatorioFiltrados.reduce((t,a)=>t+Number(a.valorCompra??0),0);}
-  get femeas(): number { return this.consolidado.length ? this.consolidado.reduce((total,item)=>total+item.femeas,0) : this.animais.filter((a) => a.status==='ATIVO'&&a.sexo === 'F').length; }
-  get machos(): number { return this.consolidado.length ? this.consolidado.reduce((total,item)=>total+item.machos,0) : this.animais.filter((a) => a.status==='ATIVO'&&a.sexo === 'M').length; }
+  get femeas(): number { return this.animaisEstoque.filter(a => a.status === 'ATIVO' && a.sexo === 'F').length; }
+  get machos(): number { return this.animaisEstoque.filter(a => a.status === 'ATIVO' && a.sexo === 'M').length; }
 
   get animaisCadastroFiltrados(): Animal[] {
     return this.animais
@@ -1904,9 +2336,14 @@ export class AppComponent implements OnInit, OnDestroy {
       });
   }
 
-  get gruposAnimais(): { chave: string; prefixo: string; animais: Animal[]; ehLote: boolean }[] {
+  get gruposCadastroAnimais() {
+    return this.agruparAnimais(this.filtroPastoCadastroAplicado);
+  }
+
+  private agruparAnimais(pastoId: number | null = null) {
     const grupos = new Map<string, { chave: string; prefixo: string; animais: Animal[]; ehLote: boolean }>();
     for (const animal of this.animaisCadastroFiltrados) {
+      if (pastoId !== null && animal.pastoId !== pastoId) continue;
       const prefixo = animal.brinco.match(/^(.*)-\d+$/)?.[1];
       const chave = prefixo ? `lote:${prefixo}|${animal.numeroNotaFiscal ?? ''}|${animal.dataCompra ?? ''}` : `animal:${animal.id}`;
       const existente = grupos.get(chave);
@@ -1918,7 +2355,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   get lotesCadastrados(): { chave: string; prefixo: string; animais: Animal[]; ehLote: boolean }[] {
     const termo = this.buscaLoteCadastrado.trim().toLocaleLowerCase();
-    return this.gruposAnimais.filter((grupo) => grupo.chave.startsWith('lote:') && (!termo ||
+    return this.agruparAnimais().filter((grupo) => grupo.chave.startsWith('lote:') && (!termo ||
       grupo.prefixo.toLocaleLowerCase().includes(termo) ||
       String(grupo.animais[0].numeroNotaFiscal ?? '').toLocaleLowerCase().includes(termo) ||
       String(grupo.animais[0].fornecedor ?? '').toLocaleLowerCase().includes(termo)));
@@ -1948,7 +2385,7 @@ export class AppComponent implements OnInit, OnDestroy {
   adicionarGrupoAoLote(grupo: { prefixo: string; animais: Animal[] }): void {
     const primeiro = grupo.animais[0];
     const prefixoBase = grupo.prefixo.replace(/-ITEM-?\d+$/i, '');
-    const gruposDaNota = this.gruposAnimais.filter((item) =>
+    const gruposDaNota = this.agruparAnimais().filter((item) =>
       item.animais[0].numeroNotaFiscal === primeiro.numeroNotaFiscal && item.animais[0].fornecedor === primeiro.fornecedor
     ).length;
     this.loteEditandoIds = [];
@@ -2016,15 +2453,33 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     this.filtroAquisicaoInicioAplicado = this.filtroAquisicaoInicio;
     this.filtroAquisicaoFimAplicado = this.filtroAquisicaoFim;
+    this.filtroPastoCadastroAplicado = this.filtroPastoCadastro;
     this.listar();
   }
 
   listar(): void {
+    const consulta = ++this.consultaAnimais;
+    const produtorId = this.sessao?.produtor.id;
     this.carregando = true;
     this.erro = '';
-    this.service.listar(this.busca, this.filtroAquisicaoInicioAplicado, this.filtroAquisicaoFimAplicado).subscribe({
-      next: (animais) => { this.animais = animais; this.carregando = false; },
-      error: () => { this.erro = 'Não foi possível carregar os animais. Verifique se a API está ativa.'; this.carregando = false; }
+    const estoque = this.service.listar();
+    const temFiltro = this.busca.trim() || this.filtroAquisicaoInicioAplicado || this.filtroAquisicaoFimAplicado;
+    const dados = temFiltro ? forkJoin({
+      estoque,
+      animais: this.service.listar(this.busca, this.filtroAquisicaoInicioAplicado, this.filtroAquisicaoFimAplicado)
+    }) : estoque.pipe(map(animais => ({ estoque: animais, animais })));
+    dados.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: ({ estoque, animais }) => {
+        if (consulta !== this.consultaAnimais || produtorId !== this.sessao?.produtor.id) return;
+        this.animaisEstoque = estoque;
+        this.animais = animais;
+        this.carregando = false;
+      },
+      error: () => {
+        if (consulta !== this.consultaAnimais || produtorId !== this.sessao?.produtor.id) return;
+        this.erro = 'Não foi possível carregar os animais. Verifique se a API está ativa.';
+        this.carregando = false;
+      }
     });
   }
 

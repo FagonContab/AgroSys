@@ -4,12 +4,23 @@ import { Observable } from 'rxjs';
 
 export interface ContaBancaria { id:number; nome:string; banco:string; agencia:string|null; conta:string|null; saldoInicial:number; saldo:number; principal:boolean; }
 export interface FornecedorCliente { id:number; nome:string; documento:string|null; telefone:string|null; endereco:string|null; cliente:boolean; fornecedor:boolean; ativo:boolean; }
-export interface Lancamento { id:number; contaBancariaId:number; tipo:'ENTRADA'|'SAIDA'|'COMPRA_GADO'; categoria:string; subcategoria:string|null; descricao:string; fornecedorClienteId:number|null; fornecedorCliente:string; valor:number; dataLancamento:string; dataVencimento:string; dataEfetivacao:string|null; contaNome:string; animalId?:number|null; brinco?:string; areaId:number|null; areaNome?:string; pastoId:number|null; pastoNome?:string; }
+export interface Lancamento { id:number; contaBancariaId:number; tipo:'ENTRADA'|'SAIDA'|'COMPRA_GADO'; categoria:string; subcategoria:string|null; descricao:string; fornecedorClienteId:number|null; fornecedorCliente:string; valor:number; dataLancamento:string; dataVencimento:string; dataEfetivacao:string|null; contaNome:string; animalId?:number|null; brinco?:string; areaId:number|null; areaNome?:string; pastoId:number|null; pastoNome?:string; tipoVinculoGado?:TipoVinculoGado|null; vinculoGadoId?:number|null; descricaoVinculoGado?:string|null; }
+export type TipoVinculoGado = 'COMPRA' | 'VENDA';
+export interface MovimentoGado {
+  tipo: TipoVinculoGado;
+  id: number;
+  notaFiscal: string | null;
+  parceiro: string | null;
+  referencia: string | null;
+  inscricao: string | null;
+  quantidade: number;
+  status: 'RASCUNHO' | 'CONCLUIDA' | null;
+}
 export interface CustoLocalizacao { areaId:number; areaNome:string; inscricao:string; pastoId:number|null; pastoNome:string|null; custo:number; }
 export interface TituloFinanceiro { id:number; tipo:'RECEBER'|'PAGAR'; fornecedor:string; dataVencimento:string; valor:number; }
 export interface MovimentoExtrato { id:number; data:string; descricao:string; favorecido:string; entrada:number; saida:number; saldo:number; }
 export interface ExtratoBancario { conta:{id:number;nome:string;banco:string;agencia:string|null;numero:string|null}; saldoInicial:number; saldoFinal:number; movimentos:MovimentoExtrato[]; }
-export interface LinhaDre { categoria:string; valor:number; }
+export interface LinhaDre { categoria:string; valor:number; detalhes:{nome:string; valor:number}[]; }
 export interface AnimalVendidoDre { id:number; brinco:string; sexo:'M'|'F'; dataCompra:string|null; dataVenda:string; idadeMeses:number|null; valorCompra:number; valorVenda:number; resultado:number; }
 export interface DemonstrativoVendas { dataInicio:string; dataFim:string; animais:AnimalVendidoDre[]; totalCompras:number; totalVendas:number; totalResultado:number; }
 export interface ResultadoInscricaoLinha { areaId:number;areaNome:string;inscricao:string;animaisAtivos:number;pesoAtivo:number;custoAtivos:number;custoCompraKg:number|null;animaisVendidos:number;custoVendidos:number;receitaVendas:number;receitasOutras:number;despesasOperacionais:number;resultadoRealizado:number;margemRealizada:number|null;valorEstoqueEstimado:number|null;resultadoProjetado:number|null;resultadoEconomico:number|null; }
@@ -19,7 +30,7 @@ export interface DreAnalise { inicio:string; mesFinal:string; meses:string[]; da
 export interface SubcategoriaDespesa { id:number; categoriaId:number; nome:string; }
 export interface CategoriaDespesa { id:number; nome:string; receita:boolean; despesa:boolean; subcategorias:SubcategoriaDespesa[]; }
 export interface TravaFinanceira { dataTrava:string|null; }
-export type CriterioDataDre = 'LANCAMENTO'|'VENCIMENTO'|'PAGAMENTO';
+export type CriterioDataDre = 'PAGAMENTO'|'VENCIMENTO';
 
 @Injectable({ providedIn: 'root' })
 export class FinanceiroService {
@@ -35,7 +46,12 @@ export class FinanceiroService {
   atualizarCategoriaDespesa(id:number,nome:string,receita:boolean,despesa:boolean):Observable<CategoriaDespesa>{return this.http.put<CategoriaDespesa>(`/api/financeiro/categorias-despesa/${id}`,{nome,receita,despesa});}
   criarSubcategoriaDespesa(categoriaId:number,nome:string):Observable<SubcategoriaDespesa>{return this.http.post<SubcategoriaDespesa>(`/api/financeiro/categorias-despesa/${categoriaId}/subcategorias`,{nome});}
   atualizarSubcategoriaDespesa(id:number,categoriaId:number,nome:string):Observable<SubcategoriaDespesa>{return this.http.put<SubcategoriaDespesa>(`/api/financeiro/subcategorias-despesa/${id}`,{categoriaId,nome});}
-  lancamentos():Observable<Lancamento[]>{return this.http.get<Lancamento[]>('/api/financeiro/lancamentos');}
+  lancamentos(vendaId?: number): Observable<Lancamento[]> {
+    return this.http.get<Lancamento[]>('/api/financeiro/lancamentos', { params: vendaId === undefined ? {} : { vendaId } });
+  }
+  movimentosGadoPorData(dataEmissao: string): Observable<{ dataEmissao: string; movimentos: MovimentoGado[] }> {
+    return this.http.get<{ dataEmissao: string; movimentos: MovimentoGado[] }>('/api/financeiro/movimentos-gado', { params: { dataEmissao } });
+  }
   extrato(contaBancariaId:number,dataInicio:string,dataFim:string):Observable<ExtratoBancario>{return this.http.get<ExtratoBancario>('/api/financeiro/extrato',{params:{contaBancariaId,dataInicio,dataFim}});}
   dre(dataInicio:string,dataFim:string,criterioData:CriterioDataDre):Observable<Dre>{return this.http.get<Dre>('/api/financeiro/dre',{params:{dataInicio,dataFim,criterioData}});}
   dreAnalise(mesFinal:string,criterioData:CriterioDataDre):Observable<DreAnalise>{return this.http.get<DreAnalise>('/api/financeiro/dre-analise',{params:{mesFinal,criterioData}});}
